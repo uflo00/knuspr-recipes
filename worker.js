@@ -445,7 +445,7 @@ const APP_HTML = `
     </div>
 
     <!-- WARNING BANNER -->
-    <div id="login-warning" class="hidden bg-red-600 text-white text-center p-2 text-sm font-bold cursor-pointer hover:bg-red-700 transition-colors" onclick="window.app.navigate('settings')">
+    <div id="login-warning" class="hidden bg-red-100 text-red-700 border border-red-200 text-center p-2 text-sm font-bold cursor-pointer hover:bg-red-200 transition-colors" onclick="window.app.navigate('settings')">
         You're not signed in to Knuspr. To add be able to add directly to your knuspr cart, click here to fix settings
     </div>
 
@@ -537,6 +537,9 @@ const APP_HTML = `
             },
             
             init: () => {
+                window.addEventListener('focus', () => {
+                    if(store.isLoggedIn) window.app.refreshRemoteCart(true);
+                });
                 lucide.createIcons();
                 document.getElementById('set-email').value = localStorage.getItem('k_email') || '';
                 document.getElementById('set-pass').value = localStorage.getItem('k_pass') || '';
@@ -596,8 +599,27 @@ const APP_HTML = `
 
                 if (manualCookie && manualCookie.length > 10) {
                     localStorage.setItem('knuspr_cookie', manualCookie);
-                    alert("Settings Saved (Using Manual Cookie)");
-                    window.app.navigate('input');
+                    
+                    // Verify login and update UI
+                    const isLoggedIn = await window.app.checkLoginStatus();
+                    store.isLoggedIn = isLoggedIn;
+                    if (isLoggedIn) {
+                        document.getElementById('login-warning').classList.add('hidden');
+                    }
+
+                    await window.app.refreshRemoteCart(false);
+                    
+                    // UX Improvement: Show success on button instead of blocking alert
+                    const btn = document.querySelector('#view-settings button');
+                    const originalText = btn.innerText;
+                    btn.innerText = "Saved!";
+                    btn.classList.add('bg-green-600');
+                    
+                    setTimeout(() => {
+                        window.app.navigate('input');
+                        btn.innerText = originalText;
+                        btn.classList.remove('bg-green-600');
+                    }, 500);
                     return;
                 }
 
@@ -605,11 +627,35 @@ const APP_HTML = `
                 store.isLoggedIn = success;
                 if (success) {
                     document.getElementById('login-warning').classList.add('hidden');
-                    alert("Login Successful!");
-                    window.app.navigate('input');
+                    await window.app.refreshRemoteCart(false);
+                    
+                    // Smooth UX (Success)
+                    const btn = document.querySelector('#view-settings button');
+                    const originalText = btn.innerText;
+                    btn.innerText = "Saved!";
+                    btn.classList.add('bg-green-600');
+                    setTimeout(() => {
+                        window.app.navigate('input');
+                        btn.innerText = originalText;
+                        btn.classList.remove('bg-green-600');
+                    }, 500);
                 } else {
                     document.getElementById('login-warning').classList.remove('hidden');
-                    alert("Login Failed. Check credentials.");
+                    
+                    // Clear cart when logged out
+                    store.remoteCart = [];
+                    window.app.updateCartBadge();
+                    
+                    // Smooth UX (Failure)
+                    const btn = document.querySelector('#view-settings button');
+                    const originalText = btn.innerText;
+                    btn.innerText = "Login Failed";
+                    btn.classList.add('bg-red-600');
+                    setTimeout(() => {
+                        window.app.navigate('input');
+                        btn.innerText = originalText;
+                        btn.classList.remove('bg-red-600');
+                    }, 1000);
                 }
             },
 
@@ -636,9 +682,8 @@ const APP_HTML = `
                     const isSuccess = res.status === 200 || res.status === 202;
                     
                     if (!isSuccess) {
-                        const msg = data.messages?.[0]?.content || data.message || data.error || \`Status \${ res.status }\`;
+                        const msg = data.messages?.[0]?.content || data.message || data.error || 'Status ' + res.status;
                         console.error("[ROHLIK_DEBUG] Login failed:", msg);
-                        alert("Login Failed: " + msg);
                         return false;
                     }
 
@@ -657,7 +702,7 @@ const APP_HTML = `
                             return await window.app.checkLoginStatus();
                         }
                         
-                        alert("Login succeeded but no user data received.");
+                        console.error("[ROHLIK_DEBUG] Login succeeded but no user data received.");
                         return false;
                     }
 
@@ -666,7 +711,6 @@ const APP_HTML = `
 
                 } catch(e) { 
                     console.error("[ROHLIK_DEBUG] Login error:", e);
-                    alert("Login Error: " + e.message);
                 }
                 return false;
             },
@@ -826,6 +870,7 @@ const APP_HTML = `
             },
 
             parseRecipe: async () => {
+                window.app.refreshRemoteCart(true);
                 const key = localStorage.getItem('gemini_key');
                 const input = document.getElementById('recipe-input').value;
                 if(!key) return alert("Missing API Key");
