@@ -21,35 +21,18 @@ const CONFIG = {
         SERVICES_BASE: "https://www.knuspr.de/services",
         FRONTEND_SERVICE: "https://www.knuspr.de/services/frontend-service",
     },
-    // Hardcoded Context Parameters (Required by Knuspr API)
+    // Context Parameters (Required by Knuspr API)
     CONTEXT: {
         TENANT_ID: "5",      // Germany
         COMPANY_ID: "1",     // Munich
         SERVICE_ID: "5",
-        LAT: "48.156",       // Elisabethstr. 52
-        LNG: "11.568",
+        LAT: "48.156",       // Default: Elisabethstr. 52, Munich (configurable in settings)
+        LNG: "11.568",       // Default: Elisabethstr. 52, Munich (configurable in settings)
         CLIENT_ID: "knuspr-web",
         CLIENT_VERSION: "web-1.0.0",
     },
-    // Headers to mimic a real browser
-    HEADERS: {
-        USER_AGENT: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-        ORIGIN: "https://www.knuspr.de",
-        REFERER: "https://www.knuspr.de/",
-        SEC_CH_UA: '"Not_A Brand";v="8", "Chromium";v="120", "Google Chrome";v="120"',
-        SEC_CH_UA_MOBILE: "?0",
-        SEC_CH_UA_PLATFORM: '"macOS"',
-        X_ORIGIN: "WEB",
-        SEC_FETCH_DEST: "empty",
-        SEC_FETCH_MODE: "cors",
-        SEC_FETCH_SITE: "same-origin",
-        PRIORITY: "u=1, i",
-    }
 };
 
-function generateRohlikId() {
-    return 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'.replace(/[x]/g, () => (Math.random() * 16 | 0).toString(16));
-}
 
 export default {
     /**
@@ -163,20 +146,23 @@ async function handleApiProxy(request, url) {
     const internalPath = url.pathname.replace("/api", "");
 
     // 1. Determine Upstream URL
-    // Most endpoints are in 'frontend-service', including login.
     let baseUrl = CONFIG.URLS.FRONTEND_SERVICE;
     const targetUrl = baseUrl + internalPath + url.search;
 
     // 2. Prepare Upstream Request
     const newUrl = new URL(targetUrl);
 
+    // Get coordinates from request or use defaults
+    const userLat = request.headers.get("X-User-Lat") || CONFIG.CONTEXT.LAT;
+    const userLng = request.headers.get("X-User-Lng") || CONFIG.CONTEXT.LNG;
+
     // Inject Context Params (Required for API to return correct inventory)
     const params = newUrl.searchParams;
     if (!params.has("tenantId")) params.append("tenantId", CONFIG.CONTEXT.TENANT_ID);
     if (!params.has("serviceId")) params.append("serviceId", CONFIG.CONTEXT.SERVICE_ID);
     if (!params.has("companyId")) params.append("companyId", CONFIG.CONTEXT.COMPANY_ID);
-    if (!params.has("lat")) params.append("lat", CONFIG.CONTEXT.LAT);
-    if (!params.has("lng")) params.append("lng", CONFIG.CONTEXT.LNG);
+    if (!params.has("lat")) params.append("lat", userLat);
+    if (!params.has("lng")) params.append("lng", userLng);
 
     let bodyForRequest = request.body;
     let debugBody = null;
@@ -191,6 +177,7 @@ async function handleApiProxy(request, url) {
         }
     }
 
+    // Copy headers from browser request to forward real browser headers
     const newRequest = new Request(targetUrl, {
         method: request.method,
         headers: new Headers(request.headers),
@@ -198,7 +185,7 @@ async function handleApiProxy(request, url) {
         redirect: "manual"
     });
 
-    // Remove Cloudflare/Proxy headers to avoid detection
+    // Remove Cloudflare/Proxy headers and custom headers
     const headersToRemove = [
         "cf-connecting-ip",
         "cf-ipcountry",
@@ -206,68 +193,27 @@ async function handleApiProxy(request, url) {
         "cf-visitor",
         "cdn-loop",
         "x-forwarded-for",
-        "x-forwarded-proto"
+        "x-forwarded-proto",
+        "host",
+        "x-user-lat",
+        "x-user-lng"
     ];
     headersToRemove.forEach(h => newRequest.headers.delete(h));
 
-    // 3. Inject Context & Headers
-
-    // Set Browser Mimicry Headers
+    // Set only the essential headers
     newRequest.headers.set("Host", "www.knuspr.de");
-    newRequest.headers.set("Origin", CONFIG.HEADERS.ORIGIN);
-    newRequest.headers.set("Referer", CONFIG.HEADERS.REFERER);
     newRequest.headers.set("X-Tenant-Id", CONFIG.CONTEXT.TENANT_ID);
     newRequest.headers.set("X-Client-Id", CONFIG.CONTEXT.CLIENT_ID);
     newRequest.headers.set("X-Client-Version", CONFIG.CONTEXT.CLIENT_VERSION);
-    newRequest.headers.set("x-origin", "WEB");
-    newRequest.headers.set("X-Requested-With", "XMLHttpRequest");
-    newRequest.headers.set("User-Agent", CONFIG.HEADERS.USER_AGENT);
-    newRequest.headers.set("X-Gps-Coordinates", `${CONFIG.CONTEXT.LAT},${CONFIG.CONTEXT.LNG}`);
+    newRequest.headers.set("X-Gps-Coordinates", `${userLat},${userLng}`);
 
-    // Enhanced Headers for Login/Auth
-    newRequest.headers.set("sec-ch-ua", CONFIG.HEADERS.SEC_CH_UA);
-    newRequest.headers.set("sec-ch-ua-mobile", CONFIG.HEADERS.SEC_CH_UA_MOBILE);
-    newRequest.headers.set("sec-ch-ua-platform", CONFIG.HEADERS.SEC_CH_UA_PLATFORM);
-    newRequest.headers.set("x-origin", CONFIG.HEADERS.X_ORIGIN);
-    newRequest.headers.set("sec-fetch-dest", CONFIG.HEADERS.SEC_FETCH_DEST);
-    newRequest.headers.set("sec-fetch-mode", CONFIG.HEADERS.SEC_FETCH_MODE);
-    newRequest.headers.set("sec-fetch-site", CONFIG.HEADERS.SEC_FETCH_SITE);
-    newRequest.headers.set("priority", CONFIG.HEADERS.PRIORITY);
-    newRequest.headers.set("x-rohlikid", generateRohlikId());
-
-    if (internalPath.includes("login")) {
-        // STRICT LOGIN HEADERS (Based on User Verification)
-        // The user confirmed that a simple fetch with these specific headers works.
-        // We clear most mimicry headers for login to avoid pollution.
-
-        // Fix: Request.headers is read-only, so we must delete keys manually instead of reassigning.
-        [...newRequest.headers.keys()].forEach(key => newRequest.headers.delete(key));
-
-        newRequest.headers.set("accept", "application/json, text/plain, */*");
-        newRequest.headers.set("content-type", "application/json");
-
-        // Standard Browser Headers
-        newRequest.headers.set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
-        newRequest.headers.set("origin", "https://www.knuspr.de");
-        newRequest.headers.set("referer", "https://www.knuspr.de/benutzer/login?redirectUrl=%2Fbenutzer%2Fprofil");
-
-        // "Sec-" Client Hints (Crucial for passing bot checks)
-        newRequest.headers.set("sec-ch-ua", '"Not_A Brand";v="8", "Chromium";v="120", "Google Chrome";v="120"');
-        newRequest.headers.set("sec-ch-ua-mobile", "?0");
-        newRequest.headers.set("sec-ch-ua-platform", '"macOS"');
-        newRequest.headers.set("sec-fetch-dest", "empty");
-        newRequest.headers.set("sec-fetch-mode", "cors");
-        newRequest.headers.set("sec-fetch-site", "same-origin");
-    }
-
-    // Handle "Cookie Hijack" (Auth)
+    // Handle \"Cookie Hijack\" (Auth)
     // The frontend sends the cookie in 'X-Knuspr-Cookie' to avoid browser blocking.
     // We swap it into the real 'Cookie' header here.
     const customCookieHeader = request.headers.get("X-Knuspr-Cookie");
     if (customCookieHeader) {
         newRequest.headers.set("Cookie", customCookieHeader);
         newRequest.headers.delete("X-Knuspr-Cookie");
-        newRequest.headers.delete("Authorization"); // Remove any default auth headers
     }
 
     try {
@@ -305,30 +251,6 @@ async function handleApiProxy(request, url) {
         const newHeaders = new Headers(response.headers);
         newHeaders.set("Access-Control-Allow-Origin", request.headers.get("Origin") || "*");
         newHeaders.set("Access-Control-Allow-Credentials", "true");
-
-        // DEBUG: Add full request info to response header (Global)
-        const debugHeaders = {};
-        newRequest.headers.forEach((v, k) => debugHeaders[k] = v);
-        // Handle body display safely
-        let debugBodyStr = bodyForRequest;
-        if (typeof bodyForRequest !== 'string') {
-            debugBodyStr = bodyForRequest ? "[Stream/Object]" : "null";
-        }
-        const debugString = `fetch("${newRequest.url}", { method: "${newRequest.method}", headers: ${JSON.stringify(debugHeaders)}, body: ${debugBodyStr} }).then(async res => console.log(res.status, await res.text()))`;
-        newHeaders.set("x-debug-fetch", debugString);
-
-        // Rewrite Set-Cookie to be compatible with cross-origin (SameSite=None)
-        newHeaders.delete("Set-Cookie");
-        for (const [key, value] of response.headers) {
-            if (key.toLowerCase() === 'set-cookie') {
-                let adjusted = value
-                    .replace(/Domain=[^;]+;?/gi, "")
-                    .replace(/SameSite=[^;]+;?/gi, "")
-                    .replace(/Secure;?/gi, "")
-                    + "; SameSite=None; Secure";
-                newHeaders.append("Set-Cookie", adjusted);
-            }
-        }
 
         let responseBody = response.body;
         let status = response.status;
@@ -519,6 +441,16 @@ const APP_HTML = `
             <input id="set-pass" type="password" placeholder="Password" class="w-full p-3 border rounded bg-gray-50"/>
         </div>
         <div class="bg-white p-4 rounded-xl shadow-sm mb-4">
+            <h3 class="font-bold mb-2">Location Settings</h3>
+            <div class="grid grid-cols-2 gap-3">
+                <input id="set-lat" placeholder="Latitude (e.g., 48.156)" class="w-full p-3 border rounded bg-gray-50"/>
+                <input id="set-lng" placeholder="Longitude (e.g., 11.568)" class="w-full p-3 border rounded bg-gray-50"/>
+            </div>
+            <div class="text-xs text-gray-500 mt-2">
+                Default: Munich (48.156, 11.568). Used for product availability.
+            </div>
+        </div>
+        <div class="bg-white p-4 rounded-xl shadow-sm mb-4">
             <h3 class="font-bold mb-2">Gemini API Key</h3>
             <input id="set-key" type="password" class="w-full p-3 border rounded bg-gray-50"/>
         </div>
@@ -545,6 +477,8 @@ const APP_HTML = `
                 document.getElementById('set-pass').value = localStorage.getItem('k_pass') || '';
                 document.getElementById('set-key').value = localStorage.getItem('gemini_key') || '';
                 document.getElementById('set-manual-cookie').value = localStorage.getItem('k_manual_cookie') || '';
+                document.getElementById('set-lat').value = localStorage.getItem('k_lat') || '48.156';
+                document.getElementById('set-lng').value = localStorage.getItem('k_lng') || '11.568';
                 
                 const params = new URLSearchParams(window.location.search);
                 const sharedText = params.get('text') || params.get('url');
@@ -591,11 +525,15 @@ const APP_HTML = `
                 const pass = document.getElementById('set-pass').value;
                 const key = document.getElementById('set-key').value;
                 const manualCookie = document.getElementById('set-manual-cookie').value;
+                const lat = document.getElementById('set-lat').value;
+                const lng = document.getElementById('set-lng').value;
 
                 localStorage.setItem('k_email', email); 
                 localStorage.setItem('k_pass', pass); 
                 localStorage.setItem('gemini_key', key);
                 localStorage.setItem('k_manual_cookie', manualCookie);
+                localStorage.setItem('k_lat', lat || '48.156');
+                localStorage.setItem('k_lng', lng || '11.568');
 
                 if (manualCookie && manualCookie.length > 10) {
                     localStorage.setItem('knuspr_cookie', manualCookie);
@@ -757,6 +695,13 @@ const APP_HTML = `
                     const h = { ...opts.headers };
                     const cookie = localStorage.getItem('k_manual_cookie') || localStorage.getItem('knuspr_cookie');
                     if (cookie) h['X-Knuspr-Cookie'] = cookie;
+                    
+                    // Add LAT/LNG from settings
+                    const lat = localStorage.getItem('k_lat');
+                    const lng = localStorage.getItem('k_lng');
+                    if (lat) h['X-User-Lat'] = lat;
+                    if (lng) h['X-User-Lng'] = lng;
+                    
                     return h;
                 };
 
