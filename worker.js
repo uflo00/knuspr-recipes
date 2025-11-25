@@ -846,14 +846,22 @@ const APP_HTML = `
                         }
                      } catch(e) { console.error("Scrape error", e); }
                 }
-                // IMPROVED PROMPT: Ask for amount and score
-                const prompt = "Extract ingredients from this text. Return a JSON array of objects with keys: 'name' (German string, that represents what to search for in a supermarket app. For example if the ingredient is Seleriestange, this should be Selerie), 'amount' (string, estimate if missing. For example, if the ingredient is Knoblauchzehe, this would be '1 Zehe'), 'score' (number 0-10, where 10 is specific meat/veg/specialty and 0 is pantry staple like salt/oil/water). Sort by score descending. Text: " + textToAnalyze.substring(0,30000);
+                // IMPROVED PROMPT: Ask for amount and score, require JSON-only response
+                const prompt = "Extract ingredients from this text. Return ONLY a valid JSON array of objects with keys: 'name' (German string, that represents what to search for in a supermarket app. For example if the ingredient is Seleriestange, this should be Selerie), 'amount' (string, estimate if missing. For example, if the ingredient is Knoblauchzehe, this would be '1 Zehe'), 'score' (number 0-10, where 10 is specific meat/veg/specialty and 0 is pantry staple like salt/oil/water). Sort by score descending. DO NOT include any explanatory text, markdown formatting, or code block markers. Return ONLY the JSON array. Text: " + textToAnalyze.substring(0,30000);
                 try {
                     const res = await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=" + key, {
-                        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] })
+                        method: 'POST', 
+                        headers: { 'Content-Type': 'application/json' }, 
+                        body: JSON.stringify({ 
+                            contents: [{ parts: [{ text: prompt }] }],
+                            generationConfig: {
+                                response_mime_type: "application/json"
+                            }
+                        })
                     });
                     const data = await res.json();
-                    const cleanText = data.candidates[0].content.parts[0].text.replace(/\\\`|json/g, '').trim();
+                    let cleanText = data.candidates[0].content.parts[0].text;
+                    cleanText = cleanText.replaceAll('\\u0060\\u0060\\u0060json', '').replaceAll('\\u0060\\u0060\\u0060', '').trim();
                     const ingredients = JSON.parse(cleanText);
                     // Sort by score descending
                     ingredients.sort((a, b) => b.score - a.score);
