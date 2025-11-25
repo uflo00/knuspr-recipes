@@ -1,336 +1,240 @@
-/**
- * Knuspr Recipe Shopper - Cloudflare Worker Backend
- * 
- * This worker serves as the backend and frontend host for the "Knuspr Recipe Shopper" PWA.
- * It acts as a proxy to the Knuspr/Rohlik API, handling authentication, CORS, and 
- * request normalization to make the API accessible from a browser-based app.
- * 
- * Key Features:
- * - Serves the React/Vanilla JS Frontend (Single-file)
- * - Proxies requests to Knuspr APIs (User, Cart, Search)
- * - Handles "Cookie Hijacking" to bypass HttpOnly cookie restrictions
- * - Scrapes recipe URLs for ingredients
- */
+var __defProp = Object.defineProperty;
+var __name = (target, value) => __defProp(target, "name", { value, configurable: true });
 
-// --- CONFIGURATION & CONSTANTS ---
-
-const CONFIG = {
-    // API Base URLs
-    URLS: {
-        KNUSPR_BASE: "https://www.knuspr.de",
-        SERVICES_BASE: "https://www.knuspr.de/services",
-        FRONTEND_SERVICE: "https://www.knuspr.de/services/frontend-service",
-    },
-    // Context Parameters (Required by Knuspr API)
-    CONTEXT: {
-        TENANT_ID: "5",      // Germany
-        COMPANY_ID: "1",     // Munich
-        SERVICE_ID: "5",
-        LAT: "48.156",       // Default: Elisabethstr. 52, Munich (configurable in settings)
-        LNG: "11.568",       // Default: Elisabethstr. 52, Munich (configurable in settings)
-        CLIENT_ID: "knuspr-web",
-        CLIENT_VERSION: "web-1.0.0",
-    },
+// worker.js
+var CONFIG = {
+  // API Base URLs
+  URLS: {
+    KNUSPR_BASE: "https://www.knuspr.de",
+    SERVICES_BASE: "https://www.knuspr.de/services",
+    FRONTEND_SERVICE: "https://www.knuspr.de/services/frontend-service"
+  },
+  // Context Parameters (Required by Knuspr API)
+  CONTEXT: {
+    TENANT_ID: "5",
+    // Germany
+    COMPANY_ID: "1",
+    // Munich
+    SERVICE_ID: "5",
+    LAT: "48.156",
+    // Default: Elisabethstr. 52, Munich (configurable in settings)
+    LNG: "11.568",
+    // Default: Elisabethstr. 52, Munich (configurable in settings)
+    CLIENT_ID: "knuspr-web",
+    CLIENT_VERSION: "web-1.0.0"
+  }
 };
-
-
-export default {
-    /**
-     * Main Worker Entry Point
-     * @param {Request} request - The incoming HTTP request
-     * @param {Object} env - Environment variables
-     * @param {Object} ctx - Execution context
-     * @returns {Promise<Response>}
-     */
-    async fetch(request, env, ctx) {
-        const url = new URL(request.url);
-
-        // 1. Manifest for PWA installation
-        if (url.pathname === "/manifest.json") {
-            return handleManifest();
-        }
-
-        // 2. Scraper Endpoint (for extracting recipe text)
-        if (url.pathname === "/api/scrape") {
-            return handleScrape(url);
-        }
-
-        // 3. API Proxy (The core logic)
-        if (url.pathname.startsWith("/api/")) {
-            return handleApiProxy(request, url);
-        }
-
-        // 4. Serve Frontend Application (Default)
-        return handleFrontend();
-    },
+var worker_default = {
+  /**
+   * Main Worker Entry Point
+   * @param {Request} request - The incoming HTTP request
+   * @param {Object} env - Environment variables
+   * @param {Object} ctx - Execution context
+   * @returns {Promise<Response>}
+   */
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    if (url.pathname === "/manifest.json") {
+      return handleManifest();
+    }
+    if (url.pathname === "/api/scrape") {
+      return handleScrape(request, url);
+    }
+    if (url.pathname.startsWith("/api/")) {
+      return handleApiProxy(request, url);
+    }
+    return handleFrontend();
+  }
 };
-
-// --- ROUTE HANDLERS ---
-
-/**
- * Generates and serves the Web App Manifest
- * Allows the app to be installed on Android/iOS
- */
 function handleManifest() {
-    const iconUrl = "https://play-lh.googleusercontent.com/vgTebyKxYJeQCW7iDLnw262Me5FJeYKofjuBv6USs3aBYUZ03TvAuxuJSr-M0FtOFg";
-
-    const manifest = {
-        "name": "Knuspr Recipes",
-        "short_name": "Knuspr Recipes",
-        "start_url": "/",
-        "display": "standalone",
-        "background_color": "#6bb64a",
-        "theme_color": "#6bb64a",
-        "icons": [{ "src": iconUrl, "type": "image/png", "sizes": "512x512" }],
-        "share_target": {
-            "action": "/",
-            "method": "GET",
-            "enctype": "application/x-www-form-urlencoded",
-            "params": { "title": "title", "text": "text", "url": "url" }
-        }
-    };
-    return new Response(JSON.stringify(manifest), {
-        headers: { "Content-Type": "application/manifest+json", "Access-Control-Allow-Origin": "*" }
+  const iconUrl = "https://play-lh.googleusercontent.com/vgTebyKxYJeQCW7iDLnw262Me5FJeYKofjuBv6USs3aBYUZ03TvAuxuJSr-M0FtOFg";
+  const manifest = {
+    "name": "Knuspr Recipes",
+    "short_name": "Knuspr Recipes",
+    "start_url": "/",
+    "display": "standalone",
+    "background_color": "#6bb64a",
+    "theme_color": "#6bb64a",
+    "icons": [{ "src": iconUrl, "type": "image/png", "sizes": "512x512" }],
+    "share_target": {
+      "action": "/",
+      "method": "GET",
+      "enctype": "application/x-www-form-urlencoded",
+      "params": { "title": "title", "text": "text", "url": "url" }
+    }
+  };
+  return new Response(JSON.stringify(manifest), {
+    headers: { "Content-Type": "application/manifest+json", "Access-Control-Allow-Origin": "*" }
+  });
+}
+__name(handleManifest, "handleManifest");
+async function handleScrape(request, url) {
+  const targetUrl = url.searchParams.get("url");
+  if (!targetUrl) return new Response("No URL provided", { status: 400 });
+  try {
+    const scrapeRes = await fetch(targetUrl, {
+        headers: new Headers(request.headers)
     });
+    const text = await scrapeRes.text();
+    return new Response(text, { headers: { "Access-Control-Allow-Origin": "*" } });
+  } catch (e) {
+    return new Response("Scrape failed", { status: 500 });
+  }
 }
-
-/**
- * Simple proxy to fetch HTML from a given URL.
- * Used to bypass CORS when scraping recipe sites.
- */
-async function handleScrape(url) {
-    const targetUrl = url.searchParams.get("url");
-    if (!targetUrl) return new Response("No URL provided", { status: 400 });
-    try {
-        const scrapeRes = await fetch(targetUrl, {
-            headers: {
-                "User-Agent": CONFIG.HEADERS.USER_AGENT,
-                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
-            }
-        });
-        const text = await scrapeRes.text();
-        return new Response(text, { headers: { "Access-Control-Allow-Origin": "*" } });
-    } catch (e) { return new Response("Scrape failed", { status: 500 }); }
-}
-
-/**
- * Serves the Single-Page Application HTML
- */
+__name(handleScrape, "handleScrape");
 function handleFrontend() {
-    return new Response(APP_HTML, {
-        headers: { "content-type": "text/html;charset=UTF-8" },
-    });
+  return new Response(APP_HTML, {
+    headers: { "content-type": "text/html;charset=UTF-8" }
+  });
 }
-
-/**
- * The core proxy logic for interacting with Knuspr APIs.
- * Handles:
- * - Routing to correct microservices
- * - Injecting context parameters (Location, Tenant)
- * - Swapping headers for Authentication
- * - Normalizing responses
- */
+__name(handleFrontend, "handleFrontend");
 async function handleApiProxy(request, url) {
-    // Handle CORS Preflight
-    if (request.method === "OPTIONS") {
-        return new Response(null, {
-            headers: {
-                "Access-Control-Allow-Origin": request.headers.get("Origin") || "*",
-                "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
-                "Access-Control-Allow-Headers": "*",
-                "Access-Control-Allow-Credentials": "true"
-            },
-        });
-    }
-
-    const internalPath = url.pathname.replace("/api", "");
-
-    // 1. Determine Upstream URL
-    let baseUrl = CONFIG.URLS.FRONTEND_SERVICE;
-    const targetUrl = baseUrl + internalPath + url.search;
-
-    // 2. Prepare Upstream Request
-    const newUrl = new URL(targetUrl);
-
-    // Get coordinates from request or use defaults
-    const userLat = request.headers.get("X-User-Lat") || CONFIG.CONTEXT.LAT;
-    const userLng = request.headers.get("X-User-Lng") || CONFIG.CONTEXT.LNG;
-
-    // Inject Context Params (Required for API to return correct inventory)
-    const params = newUrl.searchParams;
-    if (!params.has("tenantId")) params.append("tenantId", CONFIG.CONTEXT.TENANT_ID);
-    if (!params.has("serviceId")) params.append("serviceId", CONFIG.CONTEXT.SERVICE_ID);
-    if (!params.has("companyId")) params.append("companyId", CONFIG.CONTEXT.COMPANY_ID);
-    if (!params.has("lat")) params.append("lat", userLat);
-    if (!params.has("lng")) params.append("lng", userLng);
-
-    let bodyForRequest = request.body;
-    let debugBody = null;
-
-    if (internalPath.includes("login")) {
-        try {
-            const json = await request.json();
-            debugBody = json;
-            bodyForRequest = JSON.stringify(json);
-        } catch (e) {
-            console.error("Failed to parse login body", e);
-        }
-    }
-
-    // Copy headers from browser request to forward real browser headers
-    const newRequest = new Request(targetUrl, {
-        method: request.method,
-        headers: new Headers(request.headers),
-        body: bodyForRequest,
-        redirect: "manual"
+  if (request.method === "OPTIONS") {
+    return new Response(null, {
+      headers: {
+        "Access-Control-Allow-Origin": request.headers.get("Origin") || "*",
+        "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
+        "Access-Control-Allow-Headers": "*",
+        "Access-Control-Allow-Credentials": "true"
+      }
     });
-
-    // Remove Cloudflare/Proxy headers and custom headers
-    const headersToRemove = [
-        "cf-connecting-ip",
-        "cf-ipcountry",
-        "cf-ray",
-        "cf-visitor",
-        "cdn-loop",
-        "x-forwarded-for",
-        "x-forwarded-proto",
-        "host",
-        "x-user-lat",
-        "x-user-lng"
-    ];
-    headersToRemove.forEach(h => newRequest.headers.delete(h));
-
-    // Set only the essential headers
-    newRequest.headers.set("Host", "www.knuspr.de");
-    newRequest.headers.set("X-Tenant-Id", CONFIG.CONTEXT.TENANT_ID);
-    newRequest.headers.set("X-Client-Id", CONFIG.CONTEXT.CLIENT_ID);
-    newRequest.headers.set("X-Client-Version", CONFIG.CONTEXT.CLIENT_VERSION);
-    newRequest.headers.set("X-Gps-Coordinates", `${userLat},${userLng}`);
-
-    // Handle \"Cookie Hijack\" (Auth)
-    // The frontend sends the cookie in 'X-Knuspr-Cookie' to avoid browser blocking.
-    // We swap it into the real 'Cookie' header here.
-    const customCookieHeader = request.headers.get("X-Knuspr-Cookie");
-    if (customCookieHeader) {
-        newRequest.headers.set("Cookie", customCookieHeader);
-        newRequest.headers.delete("X-Knuspr-Cookie");
-    }
-
+  }
+  const internalPath = url.pathname.replace("/api", "");
+  let baseUrl = CONFIG.URLS.FRONTEND_SERVICE;
+  const targetUrl = baseUrl + internalPath + url.search;
+  const newUrl = new URL(targetUrl);
+  const userLat = request.headers.get("X-User-Lat") || CONFIG.CONTEXT.LAT;
+  const userLng = request.headers.get("X-User-Lng") || CONFIG.CONTEXT.LNG;
+  const params = newUrl.searchParams;
+  if (!params.has("tenantId")) params.append("tenantId", CONFIG.CONTEXT.TENANT_ID);
+  if (!params.has("serviceId")) params.append("serviceId", CONFIG.CONTEXT.SERVICE_ID);
+  if (!params.has("companyId")) params.append("companyId", CONFIG.CONTEXT.COMPANY_ID);
+  if (!params.has("lat")) params.append("lat", userLat);
+  if (!params.has("lng")) params.append("lng", userLng);
+  let bodyForRequest = request.body;
+  let debugBody = null;
+  if (internalPath.includes("login")) {
     try {
-        const response = await fetch(newRequest);
-
-        // Handle "Cookie Hijack" (Auth)
-        // The frontend sends the cookie in 'X-Knuspr-Cookie' to avoid browser blocking.
-        // We strip it from the request (above) and if the upstream sets cookies, we return them in the body.
-        if (internalPath.includes("login") && response.headers.get('set-cookie')) {
-            const cookies = response.headers.get('set-cookie');
-            const newHeaders = new Headers(response.headers);
-            newHeaders.delete('set-cookie'); // Don't try to set on browser
-            newHeaders.delete('content-encoding'); // We are decoding it
-
-            const body = await response.json();
-            body.hijacked_cookie = cookies;
-
-            // DEBUG: Add full request info to response header
-            const debugHeaders = {};
-            newRequest.headers.forEach((v, k) => debugHeaders[k] = v);
-            let debugBodyStr = bodyForRequest;
-            if (typeof bodyForRequest !== 'string') {
-                debugBodyStr = bodyForRequest ? "[Stream/Object]" : "null";
-            }
-            const debugString = `fetch("${newRequest.url}", { method: "${newRequest.method}", headers: ${JSON.stringify(debugHeaders)}, body: ${debugBodyStr} }).then(async res => console.log(res.status, await res.text()))`;
-            newHeaders.set("x-debug-fetch", debugString);
-
-            return new Response(JSON.stringify(body), {
-                status: response.status,
-                headers: newHeaders
-            });
-        }
-
-        // 3. Process Response
-        const newHeaders = new Headers(response.headers);
-        newHeaders.set("Access-Control-Allow-Origin", request.headers.get("Origin") || "*");
-        newHeaders.set("Access-Control-Allow-Credentials", "true");
-
-        let responseBody = response.body;
-        let status = response.status;
-
-        // SPECIAL CASE: Login Response Interception
-        // We need to extract the HttpOnly cookies and send them back in the JSON body
-        // so the frontend can save them to localStorage (since it can't read Set-Cookie).
-        if (internalPath.includes("login")) {
-            let responseData = {};
-            try { responseData = await response.json(); } catch (e) { }
-
-            // Debug header is now set globally below
-
-            const cookieList = [];
-            for (const [key, value] of response.headers) {
-                if (key.toLowerCase() === 'set-cookie') cookieList.push(value.split(';')[0]);
-            }
-
-            if (cookieList.length > 0) {
-                // Inject cookies into response body
-                responseData.hijacked_cookie = cookieList.join('; ');
-                responseBody = JSON.stringify(responseData);
-            } else {
-                responseBody = JSON.stringify(responseData);
-            }
-        }
-
-        // SPECIAL CASE: Search Normalization
-        // The API structure varies slightly between endpoints; we normalize it here.
-        if (internalPath.includes("search-metadata")) {
-            const clonedRes = response.clone();
-            let data = {};
-            try {
-                data = await clonedRes.json();
-            } catch (e) {
-                console.error("Failed to parse search response", e);
-            }
-
-            let list = [];
-            // Try all known paths
-            if (data.data && data.data.productList) list = data.data.productList;
-            else if (data.productList) list = data.productList;
-            else if (data.products) list = data.products;
-            else if (data.data && data.data.products) list = data.data.products; // Another potential path
-
-            // If still empty, maybe it's a different structure?
-            // Let's pass the raw data in a debug field so the frontend can see it.
-            const debugData = {
-                original_keys: Object.keys(data),
-                data_keys: data.data ? Object.keys(data.data) : null,
-                raw: data
-            };
-
-            const normalizedBody = {
-                products: list || [],
-                debug: debugData
-            };
-
-            responseBody = JSON.stringify(normalizedBody);
-            status = 200;
-        }
-
-        return new Response(responseBody, {
-            status: status,
-            headers: newHeaders
-        });
-
+      const json = await request.json();
+      debugBody = json;
+      bodyForRequest = JSON.stringify(json);
     } catch (e) {
-        return new Response(JSON.stringify({
-            error: e.message,
-            stack: e.stack,
-            url: targetUrl,
-            trace: "Proxy Error"
-        }), { status: 500 });
+      console.error("Failed to parse login body", e);
     }
+  }
+  const newRequest = new Request(targetUrl, {
+    method: request.method,
+    headers: new Headers(request.headers),
+    body: bodyForRequest,
+    redirect: "manual"
+  });
+  const headersToRemove = [
+    "cf-connecting-ip",
+    "cf-ipcountry",
+    "cf-ray",
+    "cf-visitor",
+    "cdn-loop",
+    "x-forwarded-for",
+    "x-forwarded-proto",
+    "host",
+    "x-user-lat",
+    "x-user-lng"
+  ];
+  headersToRemove.forEach((h) => newRequest.headers.delete(h));
+  newRequest.headers.set("Host", "www.knuspr.de");
+  newRequest.headers.set("X-Tenant-Id", CONFIG.CONTEXT.TENANT_ID);
+  newRequest.headers.set("X-Client-Id", CONFIG.CONTEXT.CLIENT_ID);
+  newRequest.headers.set("X-Client-Version", CONFIG.CONTEXT.CLIENT_VERSION);
+  newRequest.headers.set("X-Gps-Coordinates", `${userLat},${userLng}`);
+  const customCookieHeader = request.headers.get("X-Knuspr-Cookie");
+  if (customCookieHeader) {
+    newRequest.headers.set("Cookie", customCookieHeader);
+    newRequest.headers.delete("X-Knuspr-Cookie");
+  }
+  try {
+    const response = await fetch(newRequest);
+    if (internalPath.includes("login") && response.headers.get("set-cookie")) {
+      const cookies = response.headers.get("set-cookie");
+      const newHeaders2 = new Headers(response.headers);
+      newHeaders2.delete("set-cookie");
+      newHeaders2.delete("content-encoding");
+      const body = await response.json();
+      body.hijacked_cookie = cookies;
+      const debugHeaders = {};
+      newRequest.headers.forEach((v, k) => debugHeaders[k] = v);
+      let debugBodyStr = bodyForRequest;
+      if (typeof bodyForRequest !== "string") {
+        debugBodyStr = bodyForRequest ? "[Stream/Object]" : "null";
+      }
+      const debugString = `fetch("${newRequest.url}", { method: "${newRequest.method}", headers: ${JSON.stringify(debugHeaders)}, body: ${debugBodyStr} }).then(async res => console.log(res.status, await res.text()))`;
+      newHeaders2.set("x-debug-fetch", debugString);
+      return new Response(JSON.stringify(body), {
+        status: response.status,
+        headers: newHeaders2
+      });
+    }
+    const newHeaders = new Headers(response.headers);
+    newHeaders.set("Access-Control-Allow-Origin", request.headers.get("Origin") || "*");
+    newHeaders.set("Access-Control-Allow-Credentials", "true");
+    let responseBody = response.body;
+    let status = response.status;
+    if (internalPath.includes("login")) {
+      let responseData = {};
+      try {
+        responseData = await response.json();
+      } catch (e) {
+      }
+      const cookieList = [];
+      for (const [key, value] of response.headers) {
+        if (key.toLowerCase() === "set-cookie") cookieList.push(value.split(";")[0]);
+      }
+      if (cookieList.length > 0) {
+        responseData.hijacked_cookie = cookieList.join("; ");
+        responseBody = JSON.stringify(responseData);
+      } else {
+        responseBody = JSON.stringify(responseData);
+      }
+    }
+    if (internalPath.includes("search-metadata")) {
+      const clonedRes = response.clone();
+      let data = {};
+      try {
+        data = await clonedRes.json();
+      } catch (e) {
+        console.error("Failed to parse search response", e);
+      }
+      let list = [];
+      if (data.data && data.data.productList) list = data.data.productList;
+      else if (data.productList) list = data.productList;
+      else if (data.products) list = data.products;
+      else if (data.data && data.data.products) list = data.data.products;
+      const debugData = {
+        original_keys: Object.keys(data),
+        data_keys: data.data ? Object.keys(data.data) : null,
+        raw: data
+      };
+      const normalizedBody = {
+        products: list || [],
+        debug: debugData
+      };
+      responseBody = JSON.stringify(normalizedBody);
+      status = 200;
+    }
+    return new Response(responseBody, {
+      status,
+      headers: newHeaders
+    });
+  } catch (e) {
+    return new Response(JSON.stringify({
+      error: e.message,
+      stack: e.stack,
+      url: targetUrl,
+      trace: "Proxy Error"
+    }), { status: 500 });
+  }
 }
-
-// --- FRONTEND APPLICATION (HTML/JS) ---
-// This is served when the root URL is accessed.
-const APP_HTML = `
+__name(handleApiProxy, "handleApiProxy");
+var APP_HTML = `
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -338,8 +242,8 @@ const APP_HTML = `
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <title>Knuspr Recipe Shopper</title>
     <link rel="manifest" href="/manifest.json">
-    <script src="https://cdn.tailwindcss.com"></script>
-    <script src="https://unpkg.com/lucide@latest"></script>
+    <script src="https://cdn.tailwindcss.com"><\/script>
+    <script src="https://unpkg.com/lucide@latest"><\/script>
     <style>
         body { background-color: #f3f4f6; font-family: sans-serif; -webkit-tap-highlight-color: transparent; }
         .knuspr-bg { background-color: #6bb64a; }
@@ -426,17 +330,8 @@ const APP_HTML = `
             <h2 class="font-bold text-xl">Settings</h2>
         </div>
         
-        <div class="bg-white p-4 rounded-xl shadow-sm mb-4 border border-orange-200">
-            <h3 class="font-bold mb-2 text-orange-800 text-sm">Manual Cookie Override (Advanced)</h3>
-            <textarea id="set-manual-cookie" placeholder="Paste full 'Cookie: ...' string here if login fails" class="w-full h-24 p-3 border rounded-lg text-xs bg-orange-50 font-mono"></textarea>
-        </div>
-
         <div class="bg-white p-4 rounded-xl shadow-sm mb-4">
             <h3 class="font-bold mb-2">Knuspr Login</h3>
-            <div class="bg-red-100 text-red-700 p-2 rounded text-xs mb-3 border border-red-200">
-                <strong>Note:</strong> Auto-login is currently unreliable due to Cloudflare protection. 
-                Please use the "Manual Cookie Override" above if login fails.
-            </div>
             <input id="set-email" placeholder="Email" class="w-full p-3 border rounded mb-3 bg-gray-50"/>
             <input id="set-pass" type="password" placeholder="Password" class="w-full p-3 border rounded bg-gray-50"/>
         </div>
@@ -454,6 +349,11 @@ const APP_HTML = `
             <h3 class="font-bold mb-2">Gemini API Key</h3>
             <input id="set-key" type="password" class="w-full p-3 border rounded bg-gray-50"/>
         </div>
+        <div class="bg-white p-4 rounded-xl shadow-sm mb-4 border border-orange-200">
+            <h3 class="font-bold mb-2 text-orange-800 text-sm">Manual Knuspr Cookie Override (Advanced)</h3>
+            <textarea id="set-manual-cookie" placeholder="Paste full 'Cookie: ...' string here if login fails" class="w-full h-24 p-3 border rounded-lg text-xs bg-orange-50 font-mono"></textarea>
+        </div>
+
         <button onclick="window.app.saveSettings()" class="w-full knuspr-bg text-white font-bold py-3 rounded-xl shadow-lg">Login & Save</button>
     </div>
 
@@ -841,13 +741,13 @@ const APP_HTML = `
                             } else {
                                 console.log("[Recipe] No JSON-LD, using clean text");
                                 doc.querySelectorAll('script, style, nav, header, footer, svg, path, noscript').forEach(el => el.remove());
-                                textToAnalyze = doc.body.innerText.replace(/\s+/g, ' ').trim();
+                                textToAnalyze = doc.body.innerText.replace(/s+/g, ' ').trim();
                             }
                         }
                      } catch(e) { console.error("Scrape error", e); }
                 }
                 // IMPROVED PROMPT: Ask for amount and score, require JSON-only response
-                const prompt = "Extract ingredients from this text. Return ONLY a valid JSON array of objects with keys: 'name' (German string, that represents what to search for in a supermarket app. For example if the ingredient is Seleriestange, this should be Selerie), 'amount' (string, estimate if missing. For example, if the ingredient is Knoblauchzehe, this would be '1 Zehe'), 'score' (number 0-10, where 10 is specific meat/veg/specialty and 0 is pantry staple like salt/oil/water). Sort by score descending. DO NOT include any explanatory text, markdown formatting, or code block markers. Return ONLY the JSON array. Text: " + textToAnalyze.substring(0,30000);
+                const prompt = "Extract ingredients from this text. Return ONLY a valid JSON array of objects with keys: 'name' (German string, that represents what to search for in a supermarket app. For example if the ingredient is Seleriestange, this should be Staudenselerie, for Ei, it should be Eier, etc.), 'amount' (string, estimate if missing. For example, if the ingredient is Knoblauchzehe, this would be '1 Zehe'), 'score' (number 0-10, where 10 is specific meat/veg/specialty and 0 is pantry staple like salt/oil/water). Sort by score descending. DO NOT include any explanatory text, markdown formatting, or code block markers. Return ONLY the JSON array. Text: " + textToAnalyze.substring(0,30000);
                 try {
                     const res = await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=" + key, {
                         method: 'POST', 
@@ -931,14 +831,14 @@ const APP_HTML = `
                                 controlsHtml = '<span class="text-xs text-gray-400">Login to add</span>';
                             }
 
-                            return '<div onclick="window.open(\\\'https://www.knuspr.de/' + p.productId + '\\\', \\\'_blank\\\')" class="cursor-pointer snap-center shrink-0 w-36 border rounded-lg p-2 bg-white flex flex-col relative hover:border-green-500 transition-colors">' +
+                            return '<div onclick="window.open(\\'https://www.knuspr.de/' + p.productId + '\\', \\'_blank\\')" class="cursor-pointer snap-center shrink-0 w-36 border rounded-lg p-2 bg-white flex flex-col relative hover:border-green-500 transition-colors">' +
                                     '<div class="bg-gray-50 mb-2 flex items-center justify-center h-[150px]">' +
                                         '<img src="' + img + '" class="object-contain max-h-[150px] w-full">' +
                                     '</div>' +
                                     '<div class="text-xs font-medium line-clamp-2 h-8 leading-tight">' + safeName + '</div>' +
                                     '<div class="text-[10px] text-gray-500 mt-1">' + (p.textualAmount || p.unit || '') + '</div>' +
                                     '<div class="mt-auto pt-2 flex justify-between items-center border-t border-gray-50 mt-2">' +
-                                        '<span class="font-bold text-green-700">€' + price + '</span>' +
+                                        '<span class="font-bold text-green-700">\u20AC' + price + '</span>' +
                                         '<div class="flex items-center gap-1">' +
                                             controlsHtml +
                                         '</div>' +
@@ -977,7 +877,7 @@ const APP_HTML = `
                 const container = document.getElementById('cart-container');
                 if(store.remoteCart.length === 0) { container.innerHTML = '<div class="text-center text-gray-400 mt-10">Empty Cart</div>'; return; }
                 const total = store.remoteCart.reduce((acc, item) => acc + (item.price?.amount || item.price || 0), 0);
-                document.getElementById('cart-total-header').innerText = \`Cart: €\${total.toFixed(2)}\`;
+                document.getElementById('cart-total-header').innerText = \`Cart: \u20AC\${total.toFixed(2)}\`;
                 
                 container.innerHTML = store.remoteCart.map(item => {
                     const img = item.imgPath ? 'https://cdn.knuspr.de' + item.imgPath.replace('-1000', '-250') : '';
@@ -994,7 +894,7 @@ const APP_HTML = `
                             </div>
                             <div class="flex-1 min-w-0">
                                 <div class="text-sm font-medium truncate">\${safeName}</div>
-                                <div class="text-xs text-gray-500">€\${price}</div>
+                                <div class="text-xs text-gray-500">\u20AC\${price}</div>
                             </div>
                             <div class="flex items-center gap-2">
                                 <button onclick="event.stopPropagation(); window.app.changeCartQuantity(this, \${item.productId}, -1, true)" class="bg-gray-200 text-gray-700 w-8 h-8 rounded-full flex items-center justify-center shadow hover:bg-gray-300 transition-colors"><i data-lucide="minus" size="16"></i></button>
@@ -1008,6 +908,10 @@ const APP_HTML = `
             }
         };
         window.onload = window.app.init;
-    </script>
+    <\/script>
 </body>
 </html>`;
+export {
+  worker_default as default
+};
+//# sourceMappingURL=worker.js.map
