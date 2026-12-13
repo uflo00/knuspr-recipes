@@ -9,6 +9,7 @@ import { createRecipeRoutes, type RecipeRouteDeps } from './routes/recipe.js';
 import { createKnusprRoutes } from './routes/knuspr.js';
 import { createOAuthRoutes } from './routes/oauth.js';
 import { createMcpRoutes, type McpRouteDeps } from './routes/mcp.js';
+import { createPickerRoutes } from './routes/picker.js';
 
 export interface AppDependencies {
   knusprClient?: KnusprClient;
@@ -32,6 +33,7 @@ export function createApp(config: ServerConfig, deps: AppDependencies = {}): Hon
 
   app.route('/', createHealthRoutes(config));
   app.route('/', createManifestRoutes());
+  app.route('/', createPickerRoutes(config));
   app.route('/', createOAuthRoutes(config, knusprClient, tokenGuard));
   app.route('/', createMcpRoutes(config, knusprClient, tokenGuard, deps.mcpDeps));
   app.route('/', createRecipeRoutes(config, deps.recipeDeps));

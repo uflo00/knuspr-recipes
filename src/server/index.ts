@@ -29,6 +29,7 @@ if (clientDistDir) {
     if (
       p.startsWith('/api/') ||
       p.startsWith('/oauth/') ||
+      p.startsWith('/p/') ||
       p.startsWith('/.well-known/') ||
       p === '/mcp'
     ) {

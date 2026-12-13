@@ -12,6 +12,8 @@ import {
   type AccessTokenPayload,
 } from '../lib/oauthCrypto.js';
 import { resolvePublicOrigin } from './oauth.js';
+import { createPickerHandoffToken } from './picker.js';
+import { encodePickerListParam, type PickerListPayload } from '../../shared/pickerCodec.js';
 
 export interface McpRouteDeps {
   scrapeUrl?: typeof scrapeRecipeUrl;
@@ -47,7 +49,9 @@ function formatCartItemForMcp(item: KnusprCartItem) {
 function buildKnusprMcpServer(
   auth: AccessTokenPayload,
   knusprClient: KnusprClient,
-  scrape: typeof scrapeRecipeUrl
+  scrape: typeof scrapeRecipeUrl,
+  publicOrigin: string,
+  sessionSecret: Buffer
 ): McpServer {
   const server = new McpServer(
     {
@@ -383,6 +387,115 @@ function buildKnusprMcpServer(
     }
   );
 
+  server.registerTool(
+    'create_product_picker',
+    {
+      title: 'Create interactive Knuspr product picker link',
+      description:
+        'Generate an interactive visual Knuspr.de product picker URL for a list of groceries or recipe ingredients. Opening the returned pickerUrl lets the user visually compare product photos, pack sizes, brands, and prices for every item side-by-side and tap + to add their best fit directly into their live Knuspr cart (auto-signed in for 30 minutes). Pass concise German supermarket search terms (e.g. "Bio Eier", "Staudensellerie", "Hafermilch"). Present the returned pickerUrl prominently as a clickable markdown link.',
+      inputSchema: {
+        title: z
+          .string()
+          .min(1)
+          .max(120)
+          .optional()
+          .describe('Heading shown at the top of the picker page (e.g. "Spaghetti Carbonara" or "Weekly Groceries").'),
+        servings: z
+          .number()
+          .int()
+          .positive()
+          .max(100)
+          .optional()
+          .describe('Optional number of servings (useful when creating a picker from a recipe).'),
+        sourceUrl: z
+          .string()
+          .url()
+          .optional()
+          .describe('Optional original recipe URL to link in the picker header.'),
+        items: z
+          .array(
+            z.object({
+              searchTerm: z
+                .string()
+                .min(1)
+                .max(120)
+                .describe('German Knuspr.de supermarket search term (e.g. "Bio Eier", "Staudensellerie").'),
+              amount: z
+                .string()
+                .max(80)
+                .optional()
+                .describe('Optional quantity/amount needed (e.g. "400 g", "2 Stück", "1 Packung").'),
+              originalText: z
+                .string()
+                .max(200)
+                .optional()
+                .describe('Optional original item text or note (e.g. "2 Stangen Sellerie").'),
+              category: z
+                .enum(['main', 'pantry'])
+                .optional()
+                .describe('"main" for primary groceries (default) or "pantry" for household staples like salt/oil.'),
+            })
+          )
+          .min(1)
+          .max(40)
+          .describe('List of products or recipe ingredients for the user to visually compare and pick.'),
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async ({ title, servings, sourceUrl, items }) => {
+      const listPayload: PickerListPayload = {
+        title: title?.trim() || 'Knuspr Grocery Picker',
+        servings: servings ?? null,
+        sourceUrl: sourceUrl ?? null,
+        location,
+        items: items.map((item) => ({
+          searchTerm: item.searchTerm.trim(),
+          amount: item.amount?.trim() || undefined,
+          originalText: item.originalText?.trim() || undefined,
+          category: item.category ?? 'main',
+        })),
+      };
+
+      const handoffToken = createPickerHandoffToken(
+        listPayload,
+        auth.knusprCookie,
+        sessionSecret
+      );
+      const pickerUrl = `${publicOrigin}/p/${handoffToken}`;
+      const shareableListUrl = `${publicOrigin}/?list=${encodeURIComponent(
+        encodePickerListParam(listPayload)
+      )}`;
+
+      return {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify(
+              {
+                pickerUrl,
+                shareableListUrl,
+                title: listPayload.title,
+                itemCount: listPayload.items.length,
+                items: listPayload.items.map((i) =>
+                  i.amount ? `${i.searchTerm} (${i.amount})` : i.searchTerm
+                ),
+                checkoutUrl: CHECKOUT_URL,
+                note: 'Open pickerUrl to visually compare Knuspr.de products for each item and add your best fit directly to your live Knuspr cart (your Knuspr session is pre-connected for 30 minutes). Use shareableListUrl if you want to share the list without your session.',
+              },
+              null,
+              2
+            ),
+          },
+        ],
+      };
+    }
+  );
+
   return server;
 }
 
@@ -454,7 +567,14 @@ export function createMcpRoutes(
       return unauthorizedResponse(c, 'Access token is invalid, expired, or revoked.');
     }
 
-    const mcpServer = buildKnusprMcpServer(payload, knusprClient, scrape);
+    const publicOrigin = resolvePublicOrigin(c, config);
+    const mcpServer = buildKnusprMcpServer(
+      payload,
+      knusprClient,
+      scrape,
+      publicOrigin,
+      config.sessionSecret
+    );
     const transport = new WebStandardStreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,

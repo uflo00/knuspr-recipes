@@ -216,21 +216,29 @@ export function ResultsView({
 }: ResultsViewProps) {
   const [multiplier, setMultiplier] = useState(1);
   const [showPantry, setShowPantry] = useState(false);
+  const [hidePicked, setHidePicked] = useState(false);
 
   const cartByProductId = new Map<number, number>();
   for (const item of cart.items) {
     cartByProductId.set(item.productId, item.quantity);
   }
 
+  const isRowPicked = (row: IngredientSearchResult) =>
+    row.products.some((p) => (cartByProductId.get(p.productId) ?? 0) > 0);
+
   const mainRows = results.filter((r) => r.ingredient.category === 'main');
   const pantryRows = results.filter((r) => r.ingredient.category === 'pantry');
+  const pickedMainCount = mainRows.filter(isRowPicked).length;
+  const visibleMainRows = hidePicked ? mainRows.filter((r) => !isRowPicked(r)) : mainRows;
 
+  const hasAmounts =
+    recipe.servings !== null || results.some((r) => Boolean(r.ingredient.amount.trim()));
   const scaledServings =
     recipe.servings !== null ? Math.round(recipe.servings * multiplier * 10) / 10 : null;
 
   return (
     <div className="mx-auto max-w-3xl px-4 pb-32 pt-4">
-      {/* Recipe bar */}
+      {/* Recipe / Picker bar */}
       <div className="mb-5 rounded-2xl border border-border bg-surface p-4 shadow-xs">
         <div className="flex items-start justify-between gap-3">
           <button
@@ -240,7 +248,7 @@ export function ResultsView({
             className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-semibold text-ink-muted transition hover:bg-surface-muted hover:text-ink"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
-            New recipe
+            New search
           </button>
 
           {recipe.sourceUrl && (
@@ -256,51 +264,95 @@ export function ResultsView({
           )}
         </div>
 
-        <h1 className="mt-2 font-display text-xl font-extrabold text-ink sm:text-2xl">
-          {recipe.title}
-        </h1>
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+          <h1 className="font-display text-xl font-extrabold text-ink sm:text-2xl">
+            {recipe.title}
+          </h1>
 
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-border/70 pt-3">
-          <div className="flex items-center gap-2 text-xs text-ink-muted">
-            <Users className="h-3.5 w-3.5" />
-            <span>
-              {scaledServings !== null ? `${scaledServings} servings` : 'Scale amounts'}
-            </span>
-          </div>
-
-          <div className="inline-flex rounded-xl bg-surface-muted p-0.5">
-            {SCALE_OPTIONS.map((factor) => (
-              <button
-                key={factor}
-                type="button"
-                onClick={() => setMultiplier(factor)}
-                className={`rounded-lg px-2.5 py-1 text-xs font-semibold tabular-nums transition ${
-                  multiplier === factor
-                    ? 'bg-white text-knuspr-700 shadow-xs'
-                    : 'text-ink-muted hover:text-ink'
-                }`}
-              >
-                {factor}×
-              </button>
-            ))}
-          </div>
+          {isLoggedIn && mainRows.length > 0 && (
+            <div className="flex items-center gap-2">
+              <span className="inline-flex items-center gap-1 rounded-full bg-knuspr-50 px-2.5 py-1 text-xs font-semibold text-knuspr-800 tabular-nums">
+                <Check className="h-3.5 w-3.5 text-knuspr-600" />
+                {pickedMainCount} / {mainRows.length} picked
+              </span>
+              {pickedMainCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setHidePicked((v) => !v)}
+                  className={`rounded-full border px-2.5 py-1 text-xs font-semibold transition ${
+                    hidePicked
+                      ? 'border-knuspr-600 bg-knuspr-600 text-white'
+                      : 'border-border bg-surface-muted text-ink-muted hover:text-ink'
+                  }`}
+                >
+                  {hidePicked ? 'Show all' : 'Hide picked'}
+                </button>
+              )}
+            </div>
+          )}
         </div>
+
+        {hasAmounts && (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-border/70 pt-3">
+            <div className="flex items-center gap-2 text-xs text-ink-muted">
+              <Users className="h-3.5 w-3.5" />
+              <span>
+                {scaledServings !== null ? `${scaledServings} servings` : 'Scale amounts'}
+              </span>
+            </div>
+
+            <div className="inline-flex rounded-xl bg-surface-muted p-0.5">
+              {SCALE_OPTIONS.map((factor) => (
+                <button
+                  key={factor}
+                  type="button"
+                  onClick={() => setMultiplier(factor)}
+                  className={`rounded-lg px-2.5 py-1 text-xs font-semibold tabular-nums transition ${
+                    multiplier === factor
+                      ? 'bg-white text-knuspr-700 shadow-xs'
+                      : 'text-ink-muted hover:text-ink'
+                  }`}
+                >
+                  {factor}×
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Main ingredients */}
       <div className="space-y-4">
-        {mainRows.map((row) => (
-          <IngredientRow
-            key={row.ingredient.id}
-            row={row}
-            multiplier={multiplier}
-            cartByProductId={cartByProductId}
-            pendingIds={pendingIds}
-            isLoggedIn={isLoggedIn}
-            onChangeQuantity={onChangeQuantity}
-            onReSearch={(newTerm) => onReSearchIngredient(row.ingredient.id, newTerm)}
-          />
-        ))}
+        {visibleMainRows.length === 0 && hidePicked ? (
+          <div className="rounded-2xl border border-knuspr-100 bg-knuspr-50/70 p-6 text-center">
+            <div className="font-display text-base font-bold text-knuspr-800">
+              All {mainRows.length} items picked!
+            </div>
+            <p className="mt-1 text-xs text-knuspr-700">
+              Tap Checkout on Knuspr.de below or show all items to adjust quantities.
+            </p>
+            <button
+              type="button"
+              onClick={() => setHidePicked(false)}
+              className="mt-3 rounded-xl bg-white px-3.5 py-1.5 text-xs font-semibold text-knuspr-700 shadow-2xs ring-1 ring-knuspr-200 hover:bg-knuspr-50"
+            >
+              Show all items
+            </button>
+          </div>
+        ) : (
+          visibleMainRows.map((row) => (
+            <IngredientRow
+              key={row.ingredient.id}
+              row={row}
+              multiplier={multiplier}
+              cartByProductId={cartByProductId}
+              pendingIds={pendingIds}
+              isLoggedIn={isLoggedIn}
+              onChangeQuantity={onChangeQuantity}
+              onReSearch={(newTerm) => onReSearchIngredient(row.ingredient.id, newTerm)}
+            />
+          ))
+        )}
       </div>
 
       {/* Collapsible pantry staples */}

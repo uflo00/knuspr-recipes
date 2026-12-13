@@ -16,7 +16,8 @@ export type TokenPurpose =
   | 'access_token'
   | 'refresh_token'
   | 'csrf'
-  | 'pending_login';
+  | 'pending_login'
+  | 'picker_handoff';
 
 export interface PendingLoginPayload {
   knusprCookie: string;

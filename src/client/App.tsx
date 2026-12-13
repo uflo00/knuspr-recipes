@@ -7,6 +7,7 @@ import type {
   ParsedRecipe,
   RecipeParseRequest,
 } from '../shared/types';
+import { decodePickerListParam } from '../shared/pickerCodec';
 import { api, ApiError } from './api/client';
 import {
   addRecentRecipe,
@@ -53,7 +54,7 @@ export function App() {
   const [searchResults, setSearchResults] = useState<IngredientSearchResult[]>([]);
 
   const { toasts, push: notify, dismiss: dismissToast } = useToast();
-  const handledShareTargetRef = useRef(false);
+  const handledLaunchParamRef = useRef(false);
 
   const handleSessionExpired = useCallback(() => {
     setSession({ isLoggedIn: false, userName: null, userId: null });
@@ -66,6 +67,33 @@ export function App() {
       onSessionExpired: handleSessionExpired,
       notify,
     });
+
+  const runDirectPickerFlow = useCallback(
+    async (parsed: ParsedRecipe, overrideLocation?: LocationCoords) => {
+      const targetLocation = overrideLocation ?? location;
+      setActiveRecipe(parsed);
+      setProcessingStage('searching');
+      setView('processing');
+
+      try {
+        const terms = parsed.ingredients.map((i) => i.searchTerm);
+        const batch = await api.searchBatch(terms, targetLocation);
+
+        const combined: IngredientSearchResult[] = parsed.ingredients.map((ingredient, idx) => ({
+          ingredient,
+          products: batch.results[idx]?.products ?? [],
+          error: batch.results[idx]?.error,
+        }));
+
+        setSearchResults(combined);
+        setView('results');
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Could not search Knuspr products.', 'error');
+        setView('input');
+      }
+    },
+    [location, notify]
+  );
 
   const runRecipeFlow = useCallback(
     async (req: RecipeParseRequest) => {
@@ -81,19 +109,6 @@ export function App() {
           return;
         }
 
-        setActiveRecipe(parsed);
-        setProcessingStage('searching');
-
-        const terms = parsed.ingredients.map((i) => i.searchTerm);
-        const batch = await api.searchBatch(terms, location);
-
-        const combined: IngredientSearchResult[] = parsed.ingredients.map((ingredient, idx) => ({
-          ingredient,
-          products: batch.results[idx]?.products ?? [],
-          error: batch.results[idx]?.error,
-        }));
-
-        setSearchResults(combined);
         if (req.input) {
           setRecentRecipes(
             addRecentRecipe({
@@ -103,7 +118,8 @@ export function App() {
             })
           );
         }
-        setView('results');
+
+        await runDirectPickerFlow(parsed);
       } catch (err) {
         if (err instanceof ApiError && err.code === 'MISSING_GEMINI_KEY') {
           notify('Add a Gemini API key in Settings first.', 'error');
@@ -114,10 +130,32 @@ export function App() {
         setView('input');
       }
     },
-    [clientGeminiKey, location, notify]
+    [clientGeminiKey, notify, runDirectPickerFlow]
   );
 
-  // Initial server config, session status, and PWA share target handling
+  // Handle direct /?list=<encoded> product picker links immediately (no Gemini key needed)
+  useEffect(() => {
+    if (handledLaunchParamRef.current) return;
+    const params = new URLSearchParams(window.location.search);
+    const listParam = params.get('list');
+    if (!listParam) return;
+
+    const decoded = decodePickerListParam(listParam);
+    if (!decoded) {
+      notify('That product picker link appears invalid.', 'error');
+      window.history.replaceState({}, '', window.location.pathname);
+      return;
+    }
+
+    handledLaunchParamRef.current = true;
+    const effectiveLocation = decoded.location ?? location;
+    if (decoded.location) {
+      setLocation(decoded.location);
+    }
+    void runDirectPickerFlow(decoded.recipe, effectiveLocation);
+  }, [location, notify, runDirectPickerFlow]);
+
+  // Initial server config and session status
   useEffect(() => {
     let active = true;
 
@@ -148,12 +186,13 @@ export function App() {
 
   // Handle Web Share Target query params (?url=... or ?text=...) once on launch
   useEffect(() => {
-    if (handledShareTargetRef.current || !config) return;
+    if (handledLaunchParamRef.current || !config) return;
     const params = new URLSearchParams(window.location.search);
+    if (params.get('list')) return;
     const shared = params.get('url') || params.get('text');
     if (!shared) return;
 
-    handledShareTargetRef.current = true;
+    handledLaunchParamRef.current = true;
     const urlMatch = shared.match(/(https?:\/\/[^\s]+)/i);
     const cleanInput = urlMatch?.[1] ?? shared.trim();
     setRecipeInput(cleanInput);
@@ -266,7 +305,12 @@ export function App() {
             cart={cart}
             pendingIds={pendingIds}
             isLoggedIn={session.isLoggedIn}
-            onBack={() => setView('input')}
+            onBack={() => {
+              if (window.location.search) {
+                window.history.replaceState({}, '', window.location.pathname);
+              }
+              setView('input');
+            }}
             onChangeQuantity={(product, delta) => void changeQuantity(product, delta)}
             onReSearchIngredient={handleReSearchIngredient}
             onOpenCart={handleOpenCart}

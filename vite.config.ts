@@ -24,6 +24,10 @@ export default defineConfig({
         target: 'http://localhost:8080',
         changeOrigin: false,
       },
+      '/p': {
+        target: 'http://localhost:8080',
+        changeOrigin: false,
+      },
       '/.well-known': {
         target: 'http://localhost:8080',
         changeOrigin: false,
