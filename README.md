@@ -68,3 +68,8 @@ npm run typecheck
 npm test
 npm run build
 ```
+
+## Companion: Thermomix TM7 & Cookidoo Remote MCP (`cookidoo-mcp/`)
+
+This repository also includes a standalone, separately deployed **Thermomix TM7 & Cookidoo Remote MCP Server** in [`cookidoo-mcp/`](./cookidoo-mcp/README.md) (built on [`alexandrepa/mcp-cookidoo`](https://github.com/alexandrepa/mcp-cookidoo) and `cookidoo-api 0.19` with its own OAuth 2.1 + PKCE + DCR gateway). Connect both MCP URLs in Gemini so you can create TM7 Guided Cooking recipes, schedule them on My Week, and send Cookidoo ingredients straight to your Knuspr cart.
+
