@@ -48,6 +48,7 @@ export interface KnusprCartItem {
   price: number;
   quantity: number;
   textualAmount: string;
+  productUrl: string;
 }
 
 export interface KnusprCart {

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import type { ServerConfig } from '../config.js';
+import type { KnusprCartItem, KnusprProduct } from '../../shared/types.js';
 import type { KnusprClient } from '../services/knusprClient.js';
 import { scrapeRecipeUrl } from '../services/scraper.js';
 import {
@@ -14,6 +15,33 @@ import { resolvePublicOrigin } from './oauth.js';
 
 export interface McpRouteDeps {
   scrapeUrl?: typeof scrapeRecipeUrl;
+}
+
+const CHECKOUT_URL = 'https://www.knuspr.de/bestellung/mein-warenkorb';
+
+function formatProductForMcp(p: KnusprProduct) {
+  return {
+    productId: p.productId,
+    name: p.productName,
+    priceEur: p.price,
+    amount: p.textualAmount,
+    inStock: p.inStock,
+    url: p.productUrl,
+    imageUrl: p.imageUrl,
+  };
+}
+
+function formatCartItemForMcp(item: KnusprCartItem) {
+  return {
+    productId: item.productId,
+    orderFieldId: item.orderFieldId,
+    name: item.productName,
+    quantity: item.quantity,
+    priceEur: item.price,
+    amount: item.textualAmount,
+    url: item.productUrl,
+    imageUrl: item.imageUrl,
+  };
 }
 
 function buildKnusprMcpServer(
@@ -40,7 +68,7 @@ function buildKnusprMcpServer(
     {
       title: 'Search Knuspr.de products',
       description:
-        'Search groceries available on Knuspr.de for the user\'s delivery area. Use concise German supermarket search terms (e.g. "Bio Eier", "Staudensellerie", "Hafermilch"). Returns productId, name, price in EUR, unit/weight, stock status, and Knuspr product URL.',
+        'Search groceries available on Knuspr.de for the user\'s delivery area. Use concise German supermarket search terms (e.g. "Bio Eier", "Staudensellerie", "Hafermilch"). Returns productId, name, priceEur, amount, inStock, clickable product url, and imageUrl. When presenting items to the user, include clickable markdown links ([name](url)) and product images (![name](imageUrl)) where helpful.',
       inputSchema: {
         query: z
           .string()
@@ -63,8 +91,9 @@ function buildKnusprMcpServer(
       },
     },
     async ({ query, limit }) => {
+      const trimmed = query.trim();
       const products = await knusprClient.searchProducts(
-        query.trim(),
+        trimmed,
         auth.knusprCookie,
         location,
         limit ?? 10
@@ -75,16 +104,10 @@ function buildKnusprMcpServer(
             type: 'text',
             text: JSON.stringify(
               {
-                query: query.trim(),
+                query: trimmed,
+                searchUrl: `https://www.knuspr.de/suche?q=${encodeURIComponent(trimmed)}`,
                 count: products.length,
-                products: products.map((p) => ({
-                  productId: p.productId,
-                  name: p.productName,
-                  priceEur: p.price,
-                  amount: p.textualAmount,
-                  inStock: p.inStock,
-                  url: p.productUrl,
-                })),
+                products: products.map(formatProductForMcp),
               },
               null,
               2
@@ -100,7 +123,7 @@ function buildKnusprMcpServer(
     {
       title: 'Search multiple recipe ingredients on Knuspr.de',
       description:
-        'Search up to 25 grocery items on Knuspr.de in parallel. Ideal when matching an entire recipe\'s ingredient list at once. Pass concise German supermarket terms.',
+        'Search up to 25 grocery items on Knuspr.de in parallel. Ideal when matching an entire recipe\'s ingredient list at once. Pass concise German supermarket terms. Every matched product includes its clickable Knuspr url and imageUrl — display product links and images when presenting options to the user.',
       inputSchema: {
         terms: z
           .array(z.string().min(1).max(120))
@@ -133,15 +156,9 @@ function buildKnusprMcpServer(
               {
                 results: batch.map((entry) => ({
                   term: entry.term,
+                  searchUrl: `https://www.knuspr.de/suche?q=${encodeURIComponent(entry.term)}`,
                   error: entry.error,
-                  products: entry.products.slice(0, perTerm).map((p) => ({
-                    productId: p.productId,
-                    name: p.productName,
-                    priceEur: p.price,
-                    amount: p.textualAmount,
-                    inStock: p.inStock,
-                    url: p.productUrl,
-                  })),
+                  products: entry.products.slice(0, perTerm).map(formatProductForMcp),
                 })),
               },
               null,
@@ -158,7 +175,7 @@ function buildKnusprMcpServer(
     {
       title: 'Get Knuspr.de shopping cart',
       description:
-        'Retrieve all items currently in the user\'s live Knuspr.de shopping cart, including productId, orderFieldId (needed for update/remove), quantity, price, and total cart value.',
+        'Retrieve all items currently in the user\'s live Knuspr.de shopping cart, including productId, orderFieldId (needed for update/remove), quantity, priceEur, clickable product url, imageUrl, and checkoutUrl. Include product links, images, and the checkout link when showing the cart.',
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -174,17 +191,10 @@ function buildKnusprMcpServer(
             type: 'text',
             text: JSON.stringify(
               {
-                checkoutUrl: 'https://www.knuspr.de/bestellung/mein-warenkorb',
+                checkoutUrl: CHECKOUT_URL,
                 totalItemCount: cart.totalItemCount,
                 totalPriceEur: Number(cart.totalPrice.toFixed(2)),
-                items: cart.items.map((item) => ({
-                  productId: item.productId,
-                  orderFieldId: item.orderFieldId,
-                  name: item.productName,
-                  quantity: item.quantity,
-                  priceEur: item.price,
-                  amount: item.textualAmount,
-                })),
+                items: cart.items.map(formatCartItemForMcp),
               },
               null,
               2
@@ -200,7 +210,7 @@ function buildKnusprMcpServer(
     {
       title: 'Add item to Knuspr.de cart',
       description:
-        'Add a Knuspr.de product (by numeric productId from search_products) to the user\'s live Knuspr shopping cart and return the updated cart summary.',
+        'Add a Knuspr.de product (by numeric productId from search_products) to the user\'s live Knuspr shopping cart and return the added item details (with url and imageUrl) plus the updated cart summary and checkoutUrl.',
       inputSchema: {
         productId: z.number().int().positive().describe('Knuspr numeric productId from search results.'),
         quantity: z.number().int().min(1).max(99).default(1).describe('Number of packs/units to add (default 1).'),
@@ -214,6 +224,7 @@ function buildKnusprMcpServer(
     },
     async ({ productId, quantity }) => {
       const cart = await knusprClient.addToCart(auth.knusprCookie, productId, quantity, location);
+      const matched = cart.items.find((i) => i.productId === productId);
       return {
         content: [
           {
@@ -223,9 +234,12 @@ function buildKnusprMcpServer(
                 status: 'added',
                 productId,
                 addedQuantity: quantity,
+                item: matched
+                  ? formatCartItemForMcp(matched)
+                  : { productId, url: `https://www.knuspr.de/${productId}`, imageUrl: null },
                 totalItemCount: cart.totalItemCount,
                 totalPriceEur: Number(cart.totalPrice.toFixed(2)),
-                checkoutUrl: 'https://www.knuspr.de/bestellung/mein-warenkorb',
+                checkoutUrl: CHECKOUT_URL,
               },
               null,
               2
@@ -241,7 +255,7 @@ function buildKnusprMcpServer(
     {
       title: 'Update Knuspr.de cart item quantity',
       description:
-        'Set the exact quantity of an item already in the user\'s Knuspr.de cart. Requires orderFieldId and productId from get_cart.',
+        'Set the exact quantity of an item already in the user\'s Knuspr.de cart. Requires orderFieldId and productId from get_cart. Returns updated item details (with url and imageUrl) and cart summary.',
       inputSchema: {
         orderFieldId: z.string().min(1).describe('The cart line item orderFieldId from get_cart.'),
         productId: z.number().int().positive().describe('The Knuspr productId of the item.'),
@@ -262,6 +276,9 @@ function buildKnusprMcpServer(
         quantity,
         location
       );
+      const matched = cart.items.find(
+        (i) => i.orderFieldId === orderFieldId || i.productId === productId
+      );
       return {
         content: [
           {
@@ -272,8 +289,12 @@ function buildKnusprMcpServer(
                 orderFieldId,
                 productId,
                 quantity,
+                item: matched
+                  ? formatCartItemForMcp(matched)
+                  : { productId, url: `https://www.knuspr.de/${productId}`, imageUrl: null },
                 totalItemCount: cart.totalItemCount,
                 totalPriceEur: Number(cart.totalPrice.toFixed(2)),
+                checkoutUrl: CHECKOUT_URL,
               },
               null,
               2
@@ -312,6 +333,8 @@ function buildKnusprMcpServer(
                 orderFieldId,
                 totalItemCount: cart.totalItemCount,
                 totalPriceEur: Number(cart.totalPrice.toFixed(2)),
+                checkoutUrl: CHECKOUT_URL,
+                remainingItems: cart.items.map(formatCartItemForMcp),
               },
               null,
               2

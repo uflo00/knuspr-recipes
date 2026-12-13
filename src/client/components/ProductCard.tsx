@@ -1,4 +1,5 @@
-import { Loader2, Minus, Plus, Package } from 'lucide-react';
+import { useState } from 'react';
+import { ExternalLink, Loader2, Minus, Plus, Package } from 'lucide-react';
 import type { KnusprProduct } from '../../shared/types';
 import { formatEuro } from '../lib/storage';
 
@@ -17,6 +18,7 @@ export function ProductCard({
   isLoggedIn,
   onChangeQuantity,
 }: ProductCardProps) {
+  const [imgFailed, setImgFailed] = useState(false);
   const inCart = cartQuantity > 0;
 
   return (
@@ -34,16 +36,24 @@ export function ProductCard({
         className="block focus:outline-none"
       >
         <div className="relative mb-2 flex h-32 items-center justify-center overflow-hidden rounded-lg bg-canvas p-2">
-          {product.imageUrl ? (
+          {product.imageUrl && !imgFailed ? (
             <img
               src={product.imageUrl}
               alt={product.productName}
               loading="lazy"
+              onError={() => setImgFailed(true)}
               className="max-h-full max-w-full object-contain transition-transform duration-200 group-hover:scale-105"
             />
           ) : (
             <Package className="h-8 w-8 text-ink-muted/40" />
           )}
+
+          <span
+            aria-hidden="true"
+            className="absolute right-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded-full bg-white/85 text-ink-muted opacity-0 shadow-2xs backdrop-blur transition group-hover:opacity-100"
+          >
+            <ExternalLink className="h-3 w-3" />
+          </span>
 
           {!product.inStock && (
             <span className="absolute left-1.5 top-1.5 rounded-md bg-ink/80 px-1.5 py-0.5 text-[10px] font-semibold text-white">

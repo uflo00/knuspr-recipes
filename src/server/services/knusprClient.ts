@@ -69,13 +69,50 @@ export function extractCookieHeaderFromResponse(headers: Headers): string | null
     .join('; ');
 }
 
-function resolveImageUrl(cdnBase: string, imgPath: unknown): string | null {
-  if (typeof imgPath !== 'string' || !imgPath.trim()) return null;
-  if (imgPath.startsWith('http://') || imgPath.startsWith('https://')) {
-    return imgPath.replace('-1000', '-250');
+function resolveImageUrl(cdnBase: string, rawItem: Record<string, unknown> | unknown): string | null {
+  let candidate: unknown = rawItem;
+  if (rawItem && typeof rawItem === 'object') {
+    const obj = rawItem as Record<string, unknown>;
+    candidate =
+      obj.imgPath ??
+      obj.imageUrl ??
+      obj.image ??
+      (Array.isArray(obj.images) ? obj.images[0] : null);
   }
-  const normalizedPath = imgPath.startsWith('/') ? imgPath : `/${imgPath}`;
+  if (typeof candidate !== 'string' || !candidate.trim()) return null;
+  const trimmed = candidate.trim();
+  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+    return trimmed.replace('-1000', '-250');
+  }
+  const normalizedPath = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
   return `${cdnBase}${normalizedPath.replace('-1000', '-250')}`;
+}
+
+function resolveProductUrl(
+  baseUrl: string,
+  productId: number,
+  rawItem: Record<string, unknown>
+): string {
+  if (typeof rawItem.link === 'string' && rawItem.link.trim()) {
+    const popupMatch = rawItem.link.match(/productPopup=([^&#]+)/i);
+    if (popupMatch?.[1]) {
+      return `${baseUrl}/${decodeURIComponent(popupMatch[1])}`;
+    }
+    if (rawItem.link.startsWith('https://') || rawItem.link.startsWith('http://')) {
+      return rawItem.link;
+    }
+    if (rawItem.link.startsWith('/')) {
+      return `${baseUrl}${rawItem.link}`;
+    }
+  }
+  if (typeof rawItem.slug === 'string' && rawItem.slug.trim()) {
+    const slug = rawItem.slug.trim().replace(/^\/+/, '');
+    if (slug.startsWith(`${productId}-`)) {
+      return `${baseUrl}/${slug}`;
+    }
+    return `${baseUrl}/${productId}-${slug}`;
+  }
+  return `${baseUrl}/${productId}`;
 }
 
 function readNumericPrice(priceVal: unknown): number {
@@ -125,7 +162,7 @@ export function normalizeKnusprProducts(
           ? p.name
           : 'Unknown Product',
       imgPath,
-      imageUrl: resolveImageUrl(cdnBase, imgPath),
+      imageUrl: resolveImageUrl(cdnBase, p),
       price: readNumericPrice(p.price),
       unitPrice: pricePerUnit ? readNumericPrice(pricePerUnit) || null : null,
       unitPriceUnit: typeof p.unit === 'string' ? p.unit : null,
@@ -136,14 +173,18 @@ export function normalizeKnusprProducts(
             ? p.unit
             : '',
       inStock: p.inStock !== false,
-      productUrl: `${baseUrl}/${productId}`,
+      productUrl: resolveProductUrl(baseUrl, productId, p),
     });
   }
 
   return products;
 }
 
-export function normalizeKnusprCart(rawData: unknown, cdnBase: string): KnusprCart {
+export function normalizeKnusprCart(
+  rawData: unknown,
+  cdnBase: string,
+  baseUrl = 'https://www.knuspr.de'
+): KnusprCart {
   if (!rawData || typeof rawData !== 'object') {
     return { items: [], totalPrice: 0, totalItemCount: 0 };
   }
@@ -181,10 +222,11 @@ export function normalizeKnusprCart(rawData: unknown, cdnBase: string): KnusprCa
           : typeof item.name === 'string'
             ? item.name
             : 'Product',
-      imageUrl: resolveImageUrl(cdnBase, item.imgPath),
+      imageUrl: resolveImageUrl(cdnBase, item),
       price: readNumericPrice(item.price),
       quantity: Number.isFinite(quantity) && quantity > 0 ? quantity : 1,
       textualAmount: typeof item.textualAmount === 'string' ? item.textualAmount : '',
+      productUrl: resolveProductUrl(baseUrl, productId, item),
     });
   }
 
@@ -456,7 +498,7 @@ export class KnusprClient {
     }
 
     const data: unknown = await res.json().catch(() => ({}));
-    return normalizeKnusprCart(data, this.cfg.cdnBaseUrl);
+    return normalizeKnusprCart(data, this.cfg.cdnBaseUrl, this.cfg.baseUrl);
   }
 
   async addToCart(

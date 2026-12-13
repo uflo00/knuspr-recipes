@@ -40,7 +40,7 @@ describe('KnusprClient', () => {
     expect(cookie).toBe('PHPSESSION=abc123; remember_token=xyz789');
   });
 
-  it('normalizes Knuspr product search responses cleanly', () => {
+  it('normalizes Knuspr product search responses cleanly including canonical slug links', () => {
     const products = normalizeKnusprProducts(
       {
         data: {
@@ -48,6 +48,7 @@ describe('KnusprClient', () => {
             {
               productId: 12345,
               productName: 'Bio Staudensellerie',
+              link: '?productPopup=12345-bio-staudensellerie',
               imgPath: '/images/products/12345-1000.jpg',
               price: { full: 2.49 },
               textualAmount: '400 g',
@@ -71,11 +72,11 @@ describe('KnusprClient', () => {
       unitPriceUnit: null,
       textualAmount: '400 g',
       inStock: true,
-      productUrl: 'https://www.knuspr.de/12345',
+      productUrl: 'https://www.knuspr.de/12345-bio-staudensellerie',
     });
   });
 
-  it('normalizes Knuspr cart items and totals', () => {
+  it('normalizes Knuspr cart items, links, images, and totals', () => {
     const cart = normalizeKnusprCart(
       {
         data: {
@@ -100,10 +101,13 @@ describe('KnusprClient', () => {
           },
         },
       },
-      cfg.cdnBaseUrl
+      cfg.cdnBaseUrl,
+      cfg.baseUrl
     );
 
     expect(cart.items).toHaveLength(2);
+    expect(cart.items[0]?.productUrl).toBe('https://www.knuspr.de/101');
+    expect(cart.items[0]?.imageUrl).toBe('https://cdn.knuspr.de/eier-250.jpg');
     expect(cart.totalItemCount).toBe(3);
     expect(cart.totalPrice).toBeCloseTo(6.28, 2);
   });

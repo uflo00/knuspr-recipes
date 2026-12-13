@@ -315,9 +315,27 @@ describe('Gemini Consumer OAuth 2.1 + Streamable HTTP MCP', () => {
     });
     expect(callRes.status).toBe(200);
     const callJson = await callRes.json();
-    const toolText = callJson.result.content[0].text;
-    expect(toolText).toContain('Bio Eier');
-    expect(toolText).toContain('55501');
+    const searchPayload = JSON.parse(callJson.result.content[0].text);
+    expect(searchPayload.searchUrl).toBe('https://www.knuspr.de/suche?q=Eier');
+    expect(searchPayload.products[0].name).toBe('Bio Eier');
+    expect(searchPayload.products[0].productId).toBe(55501);
+    expect(searchPayload.products[0].url).toBe('https://www.knuspr.de/55501');
+    expect(searchPayload.products[0].imageUrl).toBe('https://cdn.knuspr.de/bio-250.jpg');
+
+    const cartCallRes = await app.request('/mcp', {
+      method: 'POST',
+      headers: mcpHeaders,
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 31,
+        method: 'tools/call',
+        params: { name: 'get_cart', arguments: {} },
+      }),
+    });
+    expect(cartCallRes.status).toBe(200);
+    const cartPayload = JSON.parse((await cartCallRes.json()).result.content[0].text);
+    expect(cartPayload.items[0].url).toBe('https://www.knuspr.de/55501');
+    expect(cartPayload.checkoutUrl).toBe('https://www.knuspr.de/bestellung/mein-warenkorb');
 
     // 6. Refresh token rotates and works
     const refreshRes = await app.request('/oauth/token', {

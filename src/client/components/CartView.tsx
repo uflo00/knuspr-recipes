@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import {
   ArrowLeft,
   ExternalLink,
@@ -20,6 +21,93 @@ interface CartViewProps {
   onRefresh: () => void;
   onChangeQuantity: (item: KnusprCartItem, delta: number) => void;
   onRemoveItem: (item: KnusprCartItem) => void;
+}
+
+function CartItemRow({
+  item,
+  isPending,
+  onChangeQuantity,
+  onRemoveItem,
+}: {
+  item: KnusprCartItem;
+  isPending: boolean;
+  onChangeQuantity: (delta: number) => void;
+  onRemoveItem: () => void;
+}) {
+  const [imgFailed, setImgFailed] = useState(false);
+
+  return (
+    <article className="flex items-center gap-3 rounded-2xl border border-border bg-surface p-3 shadow-xs transition hover:border-knuspr-500/40">
+      <a
+        href={item.productUrl}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="group flex min-w-0 flex-1 items-center gap-3 focus:outline-none"
+      >
+        <div className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-canvas p-1.5">
+          {item.imageUrl && !imgFailed ? (
+            <img
+              src={item.imageUrl}
+              alt={item.productName}
+              loading="lazy"
+              onError={() => setImgFailed(true)}
+              className="max-h-full max-w-full object-contain transition-transform duration-150 group-hover:scale-105"
+            />
+          ) : (
+            <Package className="h-5 w-5 text-ink-muted/40" />
+          )}
+        </div>
+
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5">
+            <span className="truncate text-sm font-semibold text-ink group-hover:text-knuspr-700">
+              {item.productName}
+            </span>
+            <ExternalLink className="h-3 w-3 shrink-0 text-ink-muted/50 transition group-hover:text-knuspr-600" />
+          </div>
+          <div className="mt-0.5 flex items-center gap-2 text-xs text-ink-muted">
+            <span className="font-bold text-knuspr-700 tabular-nums">
+              {formatEuro(item.price)}
+            </span>
+            {item.textualAmount && <span>· {item.textualAmount}</span>}
+          </div>
+        </div>
+      </a>
+
+      <div className="flex items-center gap-1.5">
+        <button
+          type="button"
+          disabled={isPending}
+          onClick={() => onChangeQuantity(-1)}
+          aria-label={`Decrease quantity of ${item.productName}`}
+          className="flex h-8 w-8 items-center justify-center rounded-full bg-surface-muted text-ink transition hover:bg-border disabled:opacity-50"
+        >
+          <Minus className="h-3.5 w-3.5" />
+        </button>
+        <span className="w-6 text-center text-sm font-bold text-ink tabular-nums">
+          {isPending ? <Loader2 className="mx-auto h-3.5 w-3.5 animate-spin" /> : item.quantity}
+        </span>
+        <button
+          type="button"
+          disabled={isPending}
+          onClick={() => onChangeQuantity(1)}
+          aria-label={`Increase quantity of ${item.productName}`}
+          className="flex h-8 w-8 items-center justify-center rounded-full bg-knuspr-600 text-white transition hover:bg-knuspr-700 disabled:opacity-50"
+        >
+          <Plus className="h-3.5 w-3.5" />
+        </button>
+        <button
+          type="button"
+          disabled={isPending}
+          onClick={onRemoveItem}
+          aria-label={`Remove ${item.productName}`}
+          className="ml-1 flex h-8 w-8 items-center justify-center rounded-full text-ink-muted transition hover:bg-red-50 hover:text-red-600 disabled:opacity-50"
+        >
+          <Trash2 className="h-3.5 w-3.5" />
+        </button>
+      </div>
+    </article>
+  );
 }
 
 export function CartView({
@@ -77,70 +165,15 @@ export function CartView({
         </div>
       ) : (
         <div className="space-y-2.5">
-          {cart.items.map((item) => {
-            const isPending = pendingIds.has(item.productId);
-            return (
-              <article
-                key={item.orderFieldId}
-                className="flex items-center gap-3 rounded-2xl border border-border bg-surface p-3 shadow-xs"
-              >
-                <div className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-canvas p-1.5">
-                  {item.imageUrl ? (
-                    <img
-                      src={item.imageUrl}
-                      alt={item.productName}
-                      className="max-h-full max-w-full object-contain"
-                    />
-                  ) : (
-                    <Package className="h-5 w-5 text-ink-muted/40" />
-                  )}
-                </div>
-
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-sm font-semibold text-ink">{item.productName}</div>
-                  <div className="mt-0.5 flex items-center gap-2 text-xs text-ink-muted">
-                    <span className="font-bold text-knuspr-700 tabular-nums">
-                      {formatEuro(item.price)}
-                    </span>
-                    {item.textualAmount && <span>· {item.textualAmount}</span>}
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    disabled={isPending}
-                    onClick={() => onChangeQuantity(item, -1)}
-                    aria-label={`Decrease quantity of ${item.productName}`}
-                    className="flex h-8 w-8 items-center justify-center rounded-full bg-surface-muted text-ink transition hover:bg-border disabled:opacity-50"
-                  >
-                    <Minus className="h-3.5 w-3.5" />
-                  </button>
-                  <span className="w-6 text-center text-sm font-bold text-ink tabular-nums">
-                    {isPending ? <Loader2 className="mx-auto h-3.5 w-3.5 animate-spin" /> : item.quantity}
-                  </span>
-                  <button
-                    type="button"
-                    disabled={isPending}
-                    onClick={() => onChangeQuantity(item, 1)}
-                    aria-label={`Increase quantity of ${item.productName}`}
-                    className="flex h-8 w-8 items-center justify-center rounded-full bg-knuspr-600 text-white transition hover:bg-knuspr-700 disabled:opacity-50"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isPending}
-                    onClick={() => onRemoveItem(item)}
-                    aria-label={`Remove ${item.productName}`}
-                    className="ml-1 flex h-8 w-8 items-center justify-center rounded-full text-ink-muted transition hover:bg-red-50 hover:text-red-600 disabled:opacity-50"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              </article>
-            );
-          })}
+          {cart.items.map((item) => (
+            <CartItemRow
+              key={item.orderFieldId}
+              item={item}
+              isPending={pendingIds.has(item.productId)}
+              onChangeQuantity={(delta) => onChangeQuantity(item, delta)}
+              onRemoveItem={() => onRemoveItem(item)}
+            />
+          ))}
         </div>
       )}
 
