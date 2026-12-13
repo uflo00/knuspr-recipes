@@ -10,7 +10,20 @@ export const AUTH_CODE_TTL_SECONDS = 300; // 5 minutes
 export const ACCESS_TOKEN_TTL_SECONDS = 3600; // 1 hour
 export const REFRESH_TOKEN_TTL_SECONDS = 60 * 60 * 24 * 90; // 90 days (persistent linking)
 
-export type TokenPurpose = 'dcr_client' | 'auth_code' | 'access_token' | 'refresh_token' | 'csrf';
+export type TokenPurpose =
+  | 'dcr_client'
+  | 'auth_code'
+  | 'access_token'
+  | 'refresh_token'
+  | 'csrf'
+  | 'pending_login';
+
+export interface PendingLoginPayload {
+  knusprCookie: string;
+  email: string;
+  lat: string;
+  lng: string;
+}
 
 interface SealedEnvelope<T> {
   t: TokenPurpose;

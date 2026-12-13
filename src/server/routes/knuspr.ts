@@ -7,7 +7,11 @@ import {
   getKnusprCookieFromSession,
   saveKnusprSessionCookie,
 } from '../lib/session.js';
-import { KnusprApiError, KnusprClient } from '../services/knusprClient.js';
+import {
+  KnusprApiError,
+  KnusprClient,
+  KnusprEmailConfirmationError,
+} from '../services/knusprClient.js';
 
 const LoginSchema = z.object({
   email: z.string().email('Please enter a valid email address.'),
@@ -91,6 +95,17 @@ export function createKnusprRoutes(config: ServerConfig, client: KnusprClient): 
       saveKnusprSessionCookie(c, cookie, config.sessionSecret, config.isProduction);
       return c.json(session);
     } catch (err) {
+      if (err instanceof KnusprEmailConfirmationError) {
+        saveKnusprSessionCookie(c, err.pendingCookie, config.sessionSecret, config.isProduction);
+        return c.json(
+          {
+            error:
+              'Knuspr sent a confirmation email. Open the link in your inbox, then refresh the page to finish signing in.',
+            code: 'EMAIL_CONFIRMATION_REQUIRED',
+          },
+          401
+        );
+      }
       return handleKnusprError(c, err, config.isProduction);
     }
   });

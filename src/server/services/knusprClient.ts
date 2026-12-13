@@ -17,6 +17,22 @@ export class KnusprApiError extends Error {
   }
 }
 
+export class KnusprEmailConfirmationError extends KnusprApiError {
+  readonly pendingCookie: string;
+  readonly email: string;
+
+  constructor(pendingCookie: string, email: string, message?: string) {
+    super(
+      message ||
+        `Knuspr sent a login confirmation email to ${email}. Open the link in your inbox, then tap Continue.`,
+      202
+    );
+    this.name = 'KnusprEmailConfirmationError';
+    this.pendingCookie = pendingCookie;
+    this.email = email;
+  }
+}
+
 /**
  * Extracts `name=value` cookie pairs from one or more Set-Cookie headers,
  * stripping cookie attributes like Path, HttpOnly, Secure, SameSite, Expires.
@@ -217,13 +233,22 @@ export class KnusprClient {
     const lat = location?.lat?.trim() || this.cfg.defaultLat;
     const lng = location?.lng?.trim() || this.cfg.defaultLng;
     const headers = new Headers({
-      Accept: 'application/json',
+      Accept: 'application/json, text/plain, */*',
+      'Accept-Language': 'de-DE,de;q=0.9,en;q=0.8',
+      Origin: this.cfg.baseUrl,
+      Referer: `${this.cfg.baseUrl}/`,
       'X-Tenant-Id': this.cfg.tenantId,
       'X-Client-Id': this.cfg.clientId,
       'X-Client-Version': this.cfg.clientVersion,
       'X-Gps-Coordinates': `${lat},${lng}`,
       'User-Agent':
-        'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      'sec-ch-ua': '"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"',
+      'sec-ch-ua-mobile': '?0',
+      'sec-ch-ua-platform': '"macOS"',
+      'sec-fetch-dest': 'empty',
+      'sec-fetch-mode': 'cors',
+      'sec-fetch-site': 'same-origin',
     });
 
     if (jsonBody) {
@@ -251,15 +276,20 @@ export class KnusprClient {
 
     const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     const cookie = extractCookieHeaderFromResponse(res.headers);
+    const messages = Array.isArray(data.messages) ? data.messages : [];
+    const firstMsg =
+      messages[0] && typeof messages[0] === 'object'
+        ? String((messages[0] as Record<string, unknown>).content ?? '')
+        : '';
 
+    const bodyStatus = typeof data.status === 'number' ? data.status : res.status;
     if (res.status !== 200 && res.status !== 202) {
-      const messages = Array.isArray(data.messages) ? data.messages : [];
-      const firstMsg =
-        messages[0] && typeof messages[0] === 'object'
-          ? String((messages[0] as Record<string, unknown>).content ?? '')
-          : '';
       const errText = firstMsg || String(data.message || data.error || `Login failed (${res.status})`);
       throw new KnusprApiError(errText, res.status);
+    }
+    if (bodyStatus >= 400) {
+      const errText = firstMsg || String(data.message || data.error || `Login failed (${bodyStatus})`);
+      throw new KnusprApiError(errText, bodyStatus);
     }
 
     if (!cookie) {
@@ -273,23 +303,38 @@ export class KnusprClient {
         : null) ??
       (data.user && typeof data.user === 'object' ? (data.user as Record<string, unknown>) : null);
 
-    if (userObj?.id) {
+    if (userObj?.id || nestedData?.isAuthenticated === true) {
       return {
         cookie,
         session: {
           isLoggedIn: true,
-          userId: String(userObj.id),
-          userName: typeof userObj.name === 'string' ? userObj.name : email,
+          userId: userObj?.id != null ? String(userObj.id) : null,
+          userName: typeof userObj?.name === 'string' ? userObj.name : email,
         },
       };
     }
 
-    // 202 Accepted fallback: verify session via user-profile
+    // Check if the returned cookie is already active
     const session = await this.getSessionStatus(cookie, location);
-    if (!session.isLoggedIn) {
-      throw new KnusprApiError('Login succeeded but Knuspr session could not be verified.', 401);
+    if (session.isLoggedIn) {
+      return { cookie, session };
     }
-    return { cookie, session };
+
+    // Knuspr returns HTTP 202 (with data: null) when email confirmation / 2-step verification is required
+    if (res.status === 202 || bodyStatus === 202) {
+      console.info(
+        `[knuspr/login] Received 202 email-confirmation challenge (x-rhl-auth=${res.headers.get('x-rhl-auth') ?? 'none'})`
+      );
+      throw new KnusprEmailConfirmationError(cookie, email, firstMsg || undefined);
+    }
+
+    console.warn(
+      `[knuspr/login] Unexpected login response status=${res.status} bodyStatus=${bodyStatus} keys=${Object.keys(data).join(',')}`
+    );
+    throw new KnusprApiError(
+      firstMsg || 'Login succeeded but Knuspr session could not be verified.',
+      401
+    );
   }
 
   async getSessionStatus(
@@ -310,10 +355,29 @@ export class KnusprClient {
       return { isLoggedIn: false, userName: null, userId: null };
     }
 
+    const rhlAuth = res.headers.get('x-rhl-auth');
+    if (rhlAuth === 'anon') {
+      return { isLoggedIn: false, userName: null, userId: null };
+    }
+
     const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-    const profile = data.data && typeof data.data === 'object' ? (data.data as Record<string, unknown>) : null;
-    const userName = typeof profile?.name === 'string' ? profile.name : null;
-    const userId = profile?.id != null ? String(profile.id) : null;
+    const profile =
+      data.data && typeof data.data === 'object'
+        ? (data.data as Record<string, unknown>)
+        : data;
+    const nestedUser =
+      profile.user && typeof profile.user === 'object'
+        ? (profile.user as Record<string, unknown>)
+        : null;
+
+    const userName =
+      (typeof profile.name === 'string' && profile.name) ||
+      (typeof profile.firstName === 'string' && profile.firstName) ||
+      (typeof nestedUser?.name === 'string' && nestedUser.name) ||
+      (typeof profile.email === 'string' && profile.email) ||
+      null;
+    const rawId = profile.id ?? profile.userId ?? nestedUser?.id;
+    const userId = rawId != null ? String(rawId) : null;
 
     if (!userName && !userId) {
       return { isLoggedIn: false, userName: null, userId: null };

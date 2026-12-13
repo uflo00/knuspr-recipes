@@ -351,4 +351,111 @@ describe('Gemini Consumer OAuth 2.1 + Streamable HTTP MCP', () => {
     });
     expect(afterRevoke.status).toBe(401);
   });
+
+  it('handles Knuspr 202 email confirmation challenge cleanly in OAuth authorize', async () => {
+    let emailConfirmed = false;
+    const mock202Fetch: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith('/login')) {
+        return new Response(JSON.stringify({ status: 202, messages: [], data: null }), {
+          status: 202,
+          headers: {
+            'Content-Type': 'application/json',
+            'Set-Cookie': 'PHPSESSION_de-production=pending_sid_777; Path=/; HttpOnly',
+          },
+        });
+      }
+      if (url.pathname.endsWith('/v2/user-profile')) {
+        const sentCookie = new Headers(init?.headers).get('cookie') || '';
+        if (emailConfirmed && sentCookie.includes('pending_sid_777')) {
+          return new Response(
+            JSON.stringify({ data: { id: 77, name: 'Miriam' } }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response(JSON.stringify({ status: 401 }), { status: 401 });
+      }
+      return new Response('{}', { status: 404 });
+    };
+
+    const app = createApp(config, {
+      knusprClient: new KnusprClient(config.knuspr, mock202Fetch),
+    });
+
+    const dcrRes = await app.request('/oauth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        client_name: 'Google',
+        redirect_uris: [GEMINI_REDIRECT_URIS[0]!],
+        token_endpoint_auth_method: 'none',
+      }),
+    });
+    const { client_id: clientId } = await dcrRes.json();
+    const { challenge } = createPkcePair();
+    const redirectUri = GEMINI_REDIRECT_URIS[0]!;
+
+    const getRes = await app.request(
+      `/oauth/authorize?response_type=code&client_id=${encodeURIComponent(clientId)}` +
+        `&redirect_uri=${encodeURIComponent(redirectUri)}&state=st1` +
+        `&code_challenge=${encodeURIComponent(challenge)}&code_challenge_method=S256`
+    );
+    const html1 = await getRes.text();
+    const csrf1 = html1.match(/name="csrf_token"\s+value="([^"]+)"/)![1]!;
+    const cookie1 = (getRes.headers.get('set-cookie') || '').split(';')[0]!;
+
+    // Submit email + password -> Knuspr returns 202 -> renders Step 2 email confirmation screen
+    const step1Res = await app.request('/oauth/authorize', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Cookie: cookie1 },
+      body: new URLSearchParams({
+        csrf_token: csrf1,
+        client_id: clientId,
+        redirect_uri: redirectUri,
+        state: 'st1',
+        scope: 'knuspr:read knuspr:write',
+        code_challenge: challenge,
+        code_challenge_method: 'S256',
+        resource: 'https://knuspr-recipes.example.run.app/mcp',
+        email: 'miriam@example.com',
+        password: 'pw',
+        lat: '48.156',
+        lng: '11.568',
+        decision: 'approve',
+      }).toString(),
+    });
+    expect(step1Res.status).toBe(200);
+    const html2 = await step1Res.text();
+    expect(html2).toContain('Step 2: Confirm your email');
+    const pendingToken = html2.match(/name="pending_login_token"\s+value="([^"]+)"/)![1]!;
+    const csrf2 = html2.match(/name="csrf_token"\s+value="([^"]+)"/)![1]!;
+    const cookie2 = (step1Res.headers.get('set-cookie') || '').split(';')[0]!;
+
+    // Simulate user clicking Knuspr confirmation email link
+    emailConfirmed = true;
+
+    const step2Res = await app.request('/oauth/authorize', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Cookie: cookie2 },
+      body: new URLSearchParams({
+        csrf_token: csrf2,
+        client_id: clientId,
+        redirect_uri: redirectUri,
+        state: 'st1',
+        scope: 'knuspr:read knuspr:write',
+        code_challenge: challenge,
+        code_challenge_method: 'S256',
+        resource: 'https://knuspr-recipes.example.run.app/mcp',
+        pending_login_token: pendingToken,
+        email: 'miriam@example.com',
+        lat: '48.156',
+        lng: '11.568',
+        decision: 'verify_pending',
+      }).toString(),
+    });
+    expect(step2Res.status).toBe(302);
+    const loc = new URL(step2Res.headers.get('location')!);
+    expect(loc.searchParams.get('code')).toBeTruthy();
+    expect(loc.searchParams.get('state')).toBe('st1');
+  });
 });

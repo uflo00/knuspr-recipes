@@ -3,7 +3,7 @@ import { Hono, type Context } from 'hono';
 import { getCookie, setCookie } from 'hono/cookie';
 import type { ServerConfig } from '../config.js';
 import { CITY_PRESETS } from '../../shared/types.js';
-import { KnusprClient } from '../services/knusprClient.js';
+import { KnusprClient, KnusprEmailConfirmationError } from '../services/knusprClient.js';
 import {
   ACCESS_TOKEN_TTL_SECONDS,
   AUTH_CODE_TTL_SECONDS,
@@ -20,6 +20,7 @@ import {
   type AuthCodePayload,
   type CsrfPayload,
   type DcrClientPayload,
+  type PendingLoginPayload,
   type RefreshTokenPayload,
 } from '../lib/oauthCrypto.js';
 
@@ -138,7 +139,9 @@ function renderAuthorizePage(opts: {
   defaultLat: string;
   defaultLng: string;
   error?: string;
+  info?: string;
   email?: string;
+  pendingLoginToken?: string;
 }): string {
   const cityOptions = CITY_PRESETS.map(
     (city) =>
@@ -300,6 +303,11 @@ function renderAuthorizePage(opts: {
     </div>
 
     ${opts.error ? `<div class="error" role="alert">${escapeHtml(opts.error)}</div>` : ''}
+    ${
+      opts.info
+        ? `<div class="client-pill" style="background:#fffbeb;border-color:#fde68a;color:#92400e;">${escapeHtml(opts.info)}</div>`
+        : ''
+    }
 
     <form method="POST" action="/oauth/authorize">
       <input type="hidden" name="csrf_token" value="${escapeHtml(opts.csrfToken)}" />
@@ -311,6 +319,26 @@ function renderAuthorizePage(opts: {
       <input type="hidden" name="code_challenge_method" value="${escapeHtml(opts.codeChallengeMethod)}" />
       <input type="hidden" name="resource" value="${escapeHtml(opts.resource)}" />
 
+      ${
+        opts.pendingLoginToken
+          ? `
+      <input type="hidden" name="pending_login_token" value="${escapeHtml(opts.pendingLoginToken)}" />
+      <input type="hidden" name="email" value="${escapeHtml(opts.email || '')}" />
+      <input type="hidden" name="lat" value="${escapeHtml(opts.defaultLat)}" />
+      <input type="hidden" name="lng" value="${escapeHtml(opts.defaultLng)}" />
+
+      <div class="client-pill" style="background:#eef7ea;border-color:#b7dfb0;color:#1b2418;">
+        <strong>Step 2: Confirm your email</strong><br />
+        Knuspr sent a confirmation link to <strong>${escapeHtml(opts.email || 'your email')}</strong>.
+        Open that email, tap the confirmation link, and then tap the green button below to finish connecting Gemini.
+      </div>
+
+      <div class="actions">
+        <button type="submit" name="decision" value="reset" class="btn btn-secondary">Back</button>
+        <button type="submit" name="decision" value="verify_pending" class="btn btn-primary">I confirmed my email &rarr;</button>
+      </div>
+      `
+          : `
       <label for="email">Knuspr Email</label>
       <input id="email" name="email" type="email" autocomplete="email" value="${escapeHtml(opts.email || '')}" placeholder="you@example.com" />
 
@@ -339,6 +367,8 @@ function renderAuthorizePage(opts: {
         <button type="submit" name="decision" value="deny" class="btn btn-secondary">Cancel</button>
         <button type="submit" name="decision" value="approve" class="btn btn-primary">Sign in &amp; Authorize</button>
       </div>
+      `
+      }
 
       <p class="note">
         Your Knuspr password is used once to sign in and immediately discarded. Only the resulting Knuspr session cookie is sealed inside your encrypted OAuth token.
@@ -648,20 +678,23 @@ export function createOAuthRoutes(
     const password = form.password || '';
     const manualCookie = (form.manual_cookie || '').replace(/^cookie:\s*/i, '').trim();
 
-    const rerenderWithError = (errorMsg: string) => {
+    const rerenderPage = (
+      extra: { error?: string; info?: string; pendingLoginToken?: string },
+      statusCode: 200 | 401 = 401
+    ) => {
       const nextNonce = crypto.randomBytes(16).toString('base64url');
       const nextCsrf = sealOAuthToken<CsrfPayload>(
         'csrf',
         { nonce: nextNonce, clientId, redirectUri },
         config.sessionSecret,
-        600
+        900
       );
       setCookie(c, CSRF_COOKIE_NAME, nextNonce, {
         httpOnly: true,
         secure: config.isProduction,
         sameSite: 'Lax',
         path: '/oauth/authorize',
-        maxAge: 600,
+        maxAge: 900,
       });
       c.header('Cache-Control', 'no-store');
       return c.html(
@@ -678,20 +711,54 @@ export function createOAuthRoutes(
           defaultLat: lat,
           defaultLng: lng,
           email,
-          error: errorMsg,
+          error: extra.error,
+          info: extra.info,
+          pendingLoginToken: extra.pendingLoginToken,
         }),
-        401
+        statusCode
       );
     };
 
+    if (decision === 'reset') {
+      return rerenderPage({}, 200);
+    }
+
     let knusprCookie: string;
     let userName: string | null = null;
+    let finalLat = lat;
+    let finalLng = lng;
 
     try {
-      if (manualCookie) {
+      if (decision === 'verify_pending' && form.pending_login_token) {
+        const pending = unsealOAuthToken<PendingLoginPayload>(
+          'pending_login',
+          form.pending_login_token,
+          config.sessionSecret
+        );
+        if (!pending) {
+          return rerenderPage({ error: 'Confirmation session expired. Please sign in again.' }, 401);
+        }
+        const session = await knusprClient.getSessionStatus(pending.knusprCookie, {
+          lat: pending.lat,
+          lng: pending.lng,
+        });
+        if (!session.isLoggedIn) {
+          return rerenderPage(
+            {
+              info: 'Still waiting for Knuspr confirmation — make sure you tapped the link in Knuspr’s email, then tap Continue again.',
+              pendingLoginToken: form.pending_login_token,
+            },
+            200
+          );
+        }
+        knusprCookie = pending.knusprCookie;
+        userName = session.userName || pending.email;
+        finalLat = pending.lat;
+        finalLng = pending.lng;
+      } else if (manualCookie) {
         const session = await knusprClient.getSessionStatus(manualCookie, { lat, lng });
         if (!session.isLoggedIn) {
-          return rerenderWithError('That Knuspr cookie does not appear to be signed in.');
+          return rerenderPage({ error: 'That Knuspr cookie does not appear to be signed in.' }, 401);
         }
         knusprCookie = manualCookie;
         userName = session.userName;
@@ -700,11 +767,24 @@ export function createOAuthRoutes(
         knusprCookie = result.cookie;
         userName = result.session.userName;
       } else {
-        return rerenderWithError('Enter your Knuspr email and password (or paste a manual cookie).');
+        return rerenderPage(
+          { error: 'Enter your Knuspr email and password (or paste a manual cookie).' },
+          401
+        );
       }
     } catch (err) {
-      return rerenderWithError(
-        err instanceof Error ? err.message : 'Could not sign in to Knuspr.de.'
+      if (err instanceof KnusprEmailConfirmationError) {
+        const pendingToken = sealOAuthToken<PendingLoginPayload>(
+          'pending_login',
+          { knusprCookie: err.pendingCookie, email: err.email, lat, lng },
+          config.sessionSecret,
+          900
+        );
+        return rerenderPage({ pendingLoginToken: pendingToken }, 200);
+      }
+      return rerenderPage(
+        { error: err instanceof Error ? err.message : 'Could not sign in to Knuspr.de.' },
+        401
       );
     }
 
@@ -717,8 +797,8 @@ export function createOAuthRoutes(
       resource: resource || undefined,
       knusprCookie,
       userName,
-      lat,
-      lng,
+      lat: finalLat,
+      lng: finalLng,
     };
 
     const code = sealOAuthToken('auth_code', codePayload, config.sessionSecret, AUTH_CODE_TTL_SECONDS);
