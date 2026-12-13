@@ -1,0 +1,468 @@
+import type { ServerConfig } from '../config.js';
+import type {
+  KnusprCart,
+  KnusprCartItem,
+  KnusprProduct,
+  KnusprSessionStatus,
+  LocationCoords,
+} from '../../shared/types.js';
+
+export class KnusprApiError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'KnusprApiError';
+    this.status = status;
+  }
+}
+
+/**
+ * Extracts `name=value` cookie pairs from one or more Set-Cookie headers,
+ * stripping cookie attributes like Path, HttpOnly, Secure, SameSite, Expires.
+ */
+export function extractCookieHeaderFromResponse(headers: Headers): string | null {
+  const rawSetCookies: string[] =
+    typeof headers.getSetCookie === 'function'
+      ? headers.getSetCookie()
+      : headers.get('set-cookie')
+        ? [headers.get('set-cookie') as string]
+        : [];
+
+  if (rawSetCookies.length === 0) return null;
+
+  const cookieMap = new Map<string, string>();
+  for (const header of rawSetCookies) {
+    // Some runtimes concatenate multiple Set-Cookie headers with commas outside Expires=Day, ...
+    const segments = header.split(/,(?=\s*[^;=,\s]+=[^;,]*)/);
+    for (const seg of segments) {
+      const pair = seg.split(';')[0]?.trim();
+      if (!pair || !pair.includes('=')) continue;
+      const eqIdx = pair.indexOf('=');
+      const name = pair.slice(0, eqIdx).trim();
+      const value = pair.slice(eqIdx + 1).trim();
+      if (name) {
+        cookieMap.set(name, value);
+      }
+    }
+  }
+
+  if (cookieMap.size === 0) return null;
+  return Array.from(cookieMap.entries())
+    .map(([k, v]) => `${k}=${v}`)
+    .join('; ');
+}
+
+function resolveImageUrl(cdnBase: string, imgPath: unknown): string | null {
+  if (typeof imgPath !== 'string' || !imgPath.trim()) return null;
+  if (imgPath.startsWith('http://') || imgPath.startsWith('https://')) {
+    return imgPath.replace('-1000', '-250');
+  }
+  const normalizedPath = imgPath.startsWith('/') ? imgPath : `/${imgPath}`;
+  return `${cdnBase}${normalizedPath.replace('-1000', '-250')}`;
+}
+
+function readNumericPrice(priceVal: unknown): number {
+  if (typeof priceVal === 'number' && Number.isFinite(priceVal)) return priceVal;
+  if (priceVal && typeof priceVal === 'object') {
+    const obj = priceVal as Record<string, unknown>;
+    if (typeof obj.full === 'number') return obj.full;
+    if (typeof obj.amount === 'number') return obj.amount;
+    if (typeof obj.value === 'number') return obj.value;
+  }
+  return 0;
+}
+
+export function normalizeKnusprProducts(
+  rawData: unknown,
+  baseUrl: string,
+  cdnBase: string
+): KnusprProduct[] {
+  if (!rawData || typeof rawData !== 'object') return [];
+  const root = rawData as Record<string, unknown>;
+  const dataObj = root.data && typeof root.data === 'object' ? (root.data as Record<string, unknown>) : null;
+
+  const rawList =
+    (Array.isArray(dataObj?.productList) && dataObj.productList) ||
+    (Array.isArray(root.productList) && root.productList) ||
+    (Array.isArray(root.products) && root.products) ||
+    (Array.isArray(dataObj?.products) && dataObj.products) ||
+    [];
+
+  const products: KnusprProduct[] = [];
+  for (const entry of rawList) {
+    if (!entry || typeof entry !== 'object') continue;
+    const p = entry as Record<string, unknown>;
+    const productId = Number(p.productId ?? p.id);
+    if (!Number.isFinite(productId) || productId <= 0) continue;
+
+    const imgPath = typeof p.imgPath === 'string' ? p.imgPath : null;
+    const pricePerUnit = p.pricePerUnit && typeof p.pricePerUnit === 'object'
+      ? (p.pricePerUnit as Record<string, unknown>)
+      : null;
+
+    products.push({
+      productId,
+      productName: typeof p.productName === 'string'
+        ? p.productName
+        : typeof p.name === 'string'
+          ? p.name
+          : 'Unknown Product',
+      imgPath,
+      imageUrl: resolveImageUrl(cdnBase, imgPath),
+      price: readNumericPrice(p.price),
+      unitPrice: pricePerUnit ? readNumericPrice(pricePerUnit) || null : null,
+      unitPriceUnit: typeof p.unit === 'string' ? p.unit : null,
+      textualAmount:
+        typeof p.textualAmount === 'string'
+          ? p.textualAmount
+          : typeof p.unit === 'string'
+            ? p.unit
+            : '',
+      inStock: p.inStock !== false,
+      productUrl: `${baseUrl}/${productId}`,
+    });
+  }
+
+  return products;
+}
+
+export function normalizeKnusprCart(rawData: unknown, cdnBase: string): KnusprCart {
+  if (!rawData || typeof rawData !== 'object') {
+    return { items: [], totalPrice: 0, totalItemCount: 0 };
+  }
+
+  const root = rawData as Record<string, unknown>;
+  const dataObj = root.data && typeof root.data === 'object' ? (root.data as Record<string, unknown>) : null;
+  const cartObj =
+    dataObj?.cart && typeof dataObj.cart === 'object'
+      ? (dataObj.cart as Record<string, unknown>)
+      : dataObj ?? root;
+
+  const rawItems = cartObj.items;
+  const rawEntries: unknown[] = Array.isArray(rawItems)
+    ? rawItems
+    : rawItems && typeof rawItems === 'object'
+      ? Object.values(rawItems as Record<string, unknown>)
+      : [];
+
+  const items: KnusprCartItem[] = [];
+  for (const entry of rawEntries) {
+    if (!entry || typeof entry !== 'object') continue;
+    const item = entry as Record<string, unknown>;
+    const productId = Number(item.productId ?? item.id);
+    if (!Number.isFinite(productId) || productId <= 0) continue;
+
+    const quantity = Number(item.quantity ?? item.amount ?? 1);
+    const orderFieldId = String(item.orderFieldId ?? productId);
+
+    items.push({
+      productId,
+      orderFieldId,
+      productName:
+        typeof item.productName === 'string'
+          ? item.productName
+          : typeof item.name === 'string'
+            ? item.name
+            : 'Product',
+      imageUrl: resolveImageUrl(cdnBase, item.imgPath),
+      price: readNumericPrice(item.price),
+      quantity: Number.isFinite(quantity) && quantity > 0 ? quantity : 1,
+      textualAmount: typeof item.textualAmount === 'string' ? item.textualAmount : '',
+    });
+  }
+
+  const reportedTotal = readNumericPrice(cartObj.totalPrice);
+  const computedTotal = items.reduce((sum, i) => sum + i.price, 0);
+  const totalPrice = reportedTotal > 0 ? reportedTotal : computedTotal;
+  const totalItemCount = items.reduce((sum, i) => sum + i.quantity, 0);
+
+  return { items, totalPrice, totalItemCount };
+}
+
+export class KnusprClient {
+  private readonly cfg: ServerConfig['knuspr'];
+  private readonly fetchImpl: typeof fetch;
+
+  constructor(cfg: ServerConfig['knuspr'], fetchImpl: typeof fetch = fetch) {
+    this.cfg = cfg;
+    this.fetchImpl = fetchImpl;
+  }
+
+  buildUrl(
+    path: string,
+    query: Record<string, string | number | undefined> = {},
+    location?: Partial<LocationCoords>
+  ): URL {
+    const cleanPath = path.startsWith('/') ? path : `/${path}`;
+    const url = new URL(`${this.cfg.frontendServiceUrl}${cleanPath}`);
+
+    const lat = location?.lat?.trim() || this.cfg.defaultLat;
+    const lng = location?.lng?.trim() || this.cfg.defaultLng;
+
+    for (const [k, v] of Object.entries(query)) {
+      if (v !== undefined) url.searchParams.set(k, String(v));
+    }
+
+    if (!url.searchParams.has('tenantId')) url.searchParams.set('tenantId', this.cfg.tenantId);
+    if (!url.searchParams.has('serviceId')) url.searchParams.set('serviceId', this.cfg.serviceId);
+    if (!url.searchParams.has('companyId')) url.searchParams.set('companyId', this.cfg.companyId);
+    if (!url.searchParams.has('lat')) url.searchParams.set('lat', lat);
+    if (!url.searchParams.has('lng')) url.searchParams.set('lng', lng);
+
+    return url;
+  }
+
+  private buildHeaders(cookie?: string | null, location?: Partial<LocationCoords>, jsonBody = false): Headers {
+    const lat = location?.lat?.trim() || this.cfg.defaultLat;
+    const lng = location?.lng?.trim() || this.cfg.defaultLng;
+    const headers = new Headers({
+      Accept: 'application/json',
+      'X-Tenant-Id': this.cfg.tenantId,
+      'X-Client-Id': this.cfg.clientId,
+      'X-Client-Version': this.cfg.clientVersion,
+      'X-Gps-Coordinates': `${lat},${lng}`,
+      'User-Agent':
+        'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+    });
+
+    if (jsonBody) {
+      headers.set('Content-Type', 'application/json');
+    }
+    if (cookie) {
+      headers.set('Cookie', cookie);
+    }
+
+    return headers;
+  }
+
+  async login(
+    email: string,
+    password: string,
+    location?: Partial<LocationCoords>
+  ): Promise<{ cookie: string; session: KnusprSessionStatus }> {
+    const url = this.buildUrl('/login', {}, location);
+    const res = await this.fetchImpl(url.toString(), {
+      method: 'POST',
+      headers: this.buildHeaders(null, location, true),
+      body: JSON.stringify({ email, password, name: '' }),
+      redirect: 'manual',
+    });
+
+    const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    const cookie = extractCookieHeaderFromResponse(res.headers);
+
+    if (res.status !== 200 && res.status !== 202) {
+      const messages = Array.isArray(data.messages) ? data.messages : [];
+      const firstMsg =
+        messages[0] && typeof messages[0] === 'object'
+          ? String((messages[0] as Record<string, unknown>).content ?? '')
+          : '';
+      const errText = firstMsg || String(data.message || data.error || `Login failed (${res.status})`);
+      throw new KnusprApiError(errText, res.status);
+    }
+
+    if (!cookie) {
+      throw new KnusprApiError('Knuspr did not return a session cookie.', 502);
+    }
+
+    const nestedData = data.data && typeof data.data === 'object' ? (data.data as Record<string, unknown>) : null;
+    const userObj =
+      (nestedData?.user && typeof nestedData.user === 'object'
+        ? (nestedData.user as Record<string, unknown>)
+        : null) ??
+      (data.user && typeof data.user === 'object' ? (data.user as Record<string, unknown>) : null);
+
+    if (userObj?.id) {
+      return {
+        cookie,
+        session: {
+          isLoggedIn: true,
+          userId: String(userObj.id),
+          userName: typeof userObj.name === 'string' ? userObj.name : email,
+        },
+      };
+    }
+
+    // 202 Accepted fallback: verify session via user-profile
+    const session = await this.getSessionStatus(cookie, location);
+    if (!session.isLoggedIn) {
+      throw new KnusprApiError('Login succeeded but Knuspr session could not be verified.', 401);
+    }
+    return { cookie, session };
+  }
+
+  async getSessionStatus(
+    cookie: string | null,
+    location?: Partial<LocationCoords>
+  ): Promise<KnusprSessionStatus> {
+    if (!cookie) {
+      return { isLoggedIn: false, userName: null, userId: null };
+    }
+    const url = this.buildUrl('/v2/user-profile', {}, location);
+    const res = await this.fetchImpl(url.toString(), {
+      method: 'GET',
+      headers: this.buildHeaders(cookie, location),
+      redirect: 'manual',
+    });
+
+    if (!res.ok) {
+      return { isLoggedIn: false, userName: null, userId: null };
+    }
+
+    const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    const profile = data.data && typeof data.data === 'object' ? (data.data as Record<string, unknown>) : null;
+    const userName = typeof profile?.name === 'string' ? profile.name : null;
+    const userId = profile?.id != null ? String(profile.id) : null;
+
+    if (!userName && !userId) {
+      return { isLoggedIn: false, userName: null, userId: null };
+    }
+
+    return { isLoggedIn: true, userName, userId };
+  }
+
+  async searchProducts(
+    query: string,
+    cookie?: string | null,
+    location?: Partial<LocationCoords>,
+    limit = 25
+  ): Promise<KnusprProduct[]> {
+    const url = this.buildUrl('/search-metadata', { search: query, limit }, location);
+    const res = await this.fetchImpl(url.toString(), {
+      method: 'GET',
+      headers: this.buildHeaders(cookie, location),
+      redirect: 'manual',
+    });
+
+    if (!res.ok) {
+      throw new KnusprApiError(`Knuspr search failed (${res.status})`, res.status);
+    }
+
+    const data: unknown = await res.json().catch(() => ({}));
+    return normalizeKnusprProducts(data, this.cfg.baseUrl, this.cfg.cdnBaseUrl);
+  }
+
+  async searchBatch(
+    terms: string[],
+    cookie?: string | null,
+    location?: Partial<LocationCoords>,
+    concurrency = 5
+  ): Promise<Array<{ term: string; products: KnusprProduct[]; error?: string }>> {
+    const results: Array<{ term: string; products: KnusprProduct[]; error?: string }> = new Array(
+      terms.length
+    );
+    let cursor = 0;
+
+    const worker = async () => {
+      while (cursor < terms.length) {
+        const index = cursor++;
+        const term = terms[index]!;
+        try {
+          const products = await this.searchProducts(term, cookie, location, 25);
+          results[index] = { term, products };
+        } catch (err) {
+          results[index] = {
+            term,
+            products: [],
+            error: err instanceof Error ? err.message : 'Search failed',
+          };
+        }
+      }
+    };
+
+    const workers = Array.from({ length: Math.min(concurrency, terms.length) }, () => worker());
+    await Promise.all(workers);
+    return results;
+  }
+
+  async getCart(cookie: string, location?: Partial<LocationCoords>): Promise<KnusprCart> {
+    const url = this.buildUrl('/v2/cart', {}, location);
+    const res = await this.fetchImpl(url.toString(), {
+      method: 'GET',
+      headers: this.buildHeaders(cookie, location),
+      redirect: 'manual',
+    });
+
+    if (res.status === 401 || res.status === 403) {
+      throw new KnusprApiError('Knuspr session expired. Please sign in again.', 401);
+    }
+    if (!res.ok) {
+      throw new KnusprApiError(`Failed to load cart (${res.status})`, res.status);
+    }
+
+    const data: unknown = await res.json().catch(() => ({}));
+    return normalizeKnusprCart(data, this.cfg.cdnBaseUrl);
+  }
+
+  async addToCart(
+    cookie: string,
+    productId: number,
+    quantity: number,
+    location?: Partial<LocationCoords>
+  ): Promise<KnusprCart> {
+    const url = this.buildUrl('/v2/cart', {}, location);
+    const res = await this.fetchImpl(url.toString(), {
+      method: 'POST',
+      headers: this.buildHeaders(cookie, location, true),
+      body: JSON.stringify({ productId, quantity }),
+      redirect: 'manual',
+    });
+
+    if (res.status === 401 || res.status === 403) {
+      throw new KnusprApiError('Knuspr session expired. Please sign in again.', 401);
+    }
+    if (!res.ok) {
+      throw new KnusprApiError(`Failed to add item to cart (${res.status})`, res.status);
+    }
+
+    return this.getCart(cookie, location);
+  }
+
+  async updateCartItem(
+    cookie: string,
+    orderFieldId: string,
+    productId: number,
+    quantity: number,
+    location?: Partial<LocationCoords>
+  ): Promise<KnusprCart> {
+    const url = this.buildUrl('/v2/cart', { orderFieldId }, location);
+    const res = await this.fetchImpl(url.toString(), {
+      method: 'PUT',
+      headers: this.buildHeaders(cookie, location, true),
+      body: JSON.stringify({ productId, quantity, amount: quantity, id: productId }),
+      redirect: 'manual',
+    });
+
+    if (res.status === 401 || res.status === 403) {
+      throw new KnusprApiError('Knuspr session expired. Please sign in again.', 401);
+    }
+    if (!res.ok) {
+      throw new KnusprApiError(`Failed to update cart item (${res.status})`, res.status);
+    }
+
+    return this.getCart(cookie, location);
+  }
+
+  async removeCartItem(
+    cookie: string,
+    orderFieldId: string,
+    location?: Partial<LocationCoords>
+  ): Promise<KnusprCart> {
+    const url = this.buildUrl('/v2/cart', { orderFieldId }, location);
+    const res = await this.fetchImpl(url.toString(), {
+      method: 'DELETE',
+      headers: this.buildHeaders(cookie, location, true),
+      redirect: 'manual',
+    });
+
+    if (res.status === 401 || res.status === 403) {
+      throw new KnusprApiError('Knuspr session expired. Please sign in again.', 401);
+    }
+    if (!res.ok) {
+      throw new KnusprApiError(`Failed to remove cart item (${res.status})`, res.status);
+    }
+
+    return this.getCart(cookie, location);
+  }
+}

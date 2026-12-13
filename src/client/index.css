@@ -1,0 +1,69 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-display: 'Plus Jakarta Sans', 'Inter', -apple-system, sans-serif;
+
+  --color-canvas: #f7f8f4;
+  --color-surface: #ffffff;
+  --color-surface-muted: #f0f3eb;
+  --color-border: #e3e8dc;
+  --color-ink: #1b2418;
+  --color-ink-muted: #5a6656;
+
+  --color-knuspr-50: #eef7ea;
+  --color-knuspr-100: #d8edd0;
+  --color-knuspr-500: #5ea93d;
+  --color-knuspr-600: #498f2c;
+  --color-knuspr-700: #366f20;
+  --color-knuspr-800: #285418;
+}
+
+@layer base {
+  html {
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100dvh;
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
+  }
+
+  h1, h2, h3 {
+    font-family: var(--font-display);
+    letter-spacing: -0.02em;
+  }
+}
+
+.safe-pb {
+  padding-bottom: max(0.875rem, env(safe-area-inset-bottom));
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle custom horizontal scrollbar for product shelves */
+.shelf-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: #d0d8c6 transparent;
+}
+
+.shelf-scroll::-webkit-scrollbar {
+  height: 6px;
+}
+
+.shelf-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.shelf-scroll::-webkit-scrollbar-thumb {
+  background-color: #d0d8c6;
+  border-radius: 9999px;
+}
